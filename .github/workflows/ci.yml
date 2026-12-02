@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    env:
+      CGO_ENABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify C toolchain (CGO)
+        run: gcc --version
+
+      - name: Go vet
+        run: go vet ./pkg/... ./internal/... ./cmd/...
+
+      - name: Go test (race)
+        run: go test -race -count=1 ./pkg/... ./internal/... ./cmd/...
+
+      - name: Build CLI & smoke test
+        shell: bash
+        run: |
+          BIN="solpack"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            BIN="solpack.exe"
+          fi
+          go build -trimpath -o "${BIN}" ./cmd/solpack
+          ./"${BIN}" version

@@ -75,10 +75,15 @@ func runCase(name string, raw []byte, rawSHA string, decompBuf []byte, cfg zstdw
 }
 
 func main() {
-	filePath := flag.String("file", `X:\Temp\Sol\Solana_443666000-443666999.json`, "path to input file")
+	filePath := flag.String("file", "", "path to input JSON file (required)")
 	mode := flag.String("mode", "all", "benchmark mode: all | lazy15 | lazy15-mt")
 	workers := flag.Int("workers", 32, "max worker count for MT tests")
 	flag.Parse()
+	if *filePath == "" {
+		fmt.Fprintln(os.Stderr, "error: -file is required")
+		flag.Usage()
+		os.Exit(1)
+	}
 
 	vStr, vNum := zstdwrap.Version()
 	fmt.Printf("=== Zstd Baseline Benchmark (github.com/DataDog/zstd) ===\n")

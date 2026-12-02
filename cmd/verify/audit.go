@@ -10,9 +10,7 @@ import (
 	"io"
 	"runtime"
 	"sync/atomic"
-	"syscall"
 	"time"
-	"unsafe"
 
 	ddzstd "github.com/DataDog/zstd"
 	"solpack/internal/zstdwrap"
@@ -20,7 +18,7 @@ import (
 )
 
 const (
-	CanonicalDatasetPath   = `X:\Temp\Sol\测试\Solana_476497000-476497999.json`
+	CanonicalDatasetPath   = "" // Set via -file or SOLPACK_DATASET_PATH for local dataset tests
 	CanonicalDatasetBytes  = 1450472942
 	CanonicalDatasetSHA256 = "126507cceffbb1449e01fcbec6f46e4ac339f963abb4e9ff7f7bdf53d4ee8ee4"
 	BaselineLazy15STBytes  = 163044065
@@ -28,38 +26,6 @@ const (
 	MaxAllowedWindowBytes  = uint64(1 << zstdwrap.DefaultWindowLog) // 128 MiB = 1 << 27 (--long=27)
 	MaxRFC8878BlockSize    = uint64(128 << 10)
 )
-
-type processMemoryCountersEx struct {
-	CB                         uint32
-	PageFaultCount             uint32
-	PeakWorkingSetSize         uintptr
-	WorkingSetSize             uintptr
-	QuotaPeakPagedPoolUsage    uintptr
-	QuotaPagedPoolUsage        uintptr
-	QuotaPeakNonPagedPoolUsage uintptr
-	QuotaNonPagedPoolUsage     uintptr
-	PagefileUsage              uintptr
-	PeakPagefileUsage          uintptr
-	PrivateUsage               uintptr
-}
-
-var (
-	modPsapi   = syscall.NewLazyDLL("psapi.dll")
-	modKernel  = syscall.NewLazyDLL("kernel32.dll")
-	procGetMem = modPsapi.NewProc("GetProcessMemoryInfo")
-	procGetCur = modKernel.NewProc("GetCurrentProcess")
-)
-
-func getRSSBytes() (peakRSS, curRSS, privateBytes uint64) {
-	h, _, _ := procGetCur.Call()
-	var pmc processMemoryCountersEx
-	pmc.CB = uint32(unsafe.Sizeof(pmc))
-	r, _, _ := procGetMem.Call(h, uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.CB))
-	if r != 0 {
-		return uint64(pmc.PeakWorkingSetSize), uint64(pmc.WorkingSetSize), uint64(pmc.PrivateUsage)
-	}
-	return 0, 0, 0
-}
 
 func updateMaxU64(dst *atomic.Uint64, v uint64) {
 	for {

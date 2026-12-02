@@ -1,0 +1,41 @@
+# Compiled binaries & libraries
+*.exe
+*.dll
+*.so
+*.dylib
+/solpack
+/baseline
+/verify
+/solprofiler
+/dist/
+
+# Test, coverage & profiling artifacts
+*.test
+*.out
+*.pprof
+*.prof
+coverage.*
+
+# Archive, temporary & CLI diagnostic outputs
+*.slpk
+*.slpk.zst
+*.tmp
+solpack_errors.jsonl
+solpack_failed_files.txt
+failed_cases/
+
+# Local scratch & dataset directories
+experiments/
+测试/
+Solpacktest/
+datasets/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

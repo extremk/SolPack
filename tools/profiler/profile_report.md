@@ -1,6 +1,6 @@
 # Solana Dataset Structural, Statistical & Lossless-Edge-Case Profile
 
-- **Dataset**: `X:\Temp\Sol\Solana_443666000-443666999.json`
+- **Dataset**: `Solana_443666000-443666999.json`
 - **Exact File Size**: `1061048593` bytes (1011.89 MiB)
 - **Blocks**: `1000` | **Transactions**: `140710` (avg `140.7` tx/block)
 - **Byte Reconciliation**: Top-level framing (`2001` B) + Block bytes (`1061046592` B) = `1061048593` B (Token sum match: `true`, Semantic sum match: `true`)

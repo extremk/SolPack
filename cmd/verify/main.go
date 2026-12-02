@@ -44,11 +44,16 @@ func main() {
 
 func runAuditCmd(args []string) {
 	fs := flag.NewFlagSet("audit", flag.ExitOnError)
-	filePath := fs.String("file", CanonicalDatasetPath, "reference raw JSON file")
+	filePath := fs.String("file", CanonicalDatasetPath, "reference raw JSON file (required)")
 	slpkZstPath := fs.String("slpk-zst", "", "optional existing .slpk.zst file to audit instead of encoding fresh")
 	workers := fs.Int("workers", solpack.MaxWorkers, "worker goroutines (max 32)")
 	checkDet := fs.Bool("check-determinism", false, "also encode with workers=1 and assert byte-identical SLPK output")
 	_ = fs.Parse(args)
+	if *filePath == "" {
+		fmt.Fprintln(os.Stderr, "error: -file is required")
+		fs.Usage()
+		os.Exit(1)
+	}
 
 	vStr, vNum := zstdwrap.Version()
 	fmt.Printf("=== Independent solpack Compliance & Lossless Audit ===\n")

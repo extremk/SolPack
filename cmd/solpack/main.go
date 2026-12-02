@@ -19,10 +19,7 @@ import (
 	"solpack/pkg/solpack"
 )
 
-const (
-	baselineLazy15STBytes = 163044065
-	defaultDatasetPath    = `X:\Temp\Sol\测试\Solana_476574000-476574999.json`
-)
+const baselineLazy15STBytes = 163044065
 
 func usage(w io.Writer) {
 	numCPU := runtime.NumCPU()
@@ -47,7 +44,7 @@ func usage(w io.Writer) {
                        [-skip-existing=true] [-xxhash=false]
     solpack verify     -in <目录|文件> [-orig <目录|文件>] [-threads %d] [-jobs 0] [-check=true]
                        [-error-log <路径>] [-failed-list <路径>] [-failed-dir <目录>] [-recursive=true] [-pattern "*.slpk.zst"]
-    solpack bench      [-file <json文件>] [-workers %d] [-long %d] [-check=true] [-sections=true]
+    solpack bench      -file <json文件> [-workers %d] [-long %d] [-check=true] [-sections=true]
     solpack version
 
   常用选项:
@@ -406,10 +403,10 @@ func cmdBench(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	setChineseFlagUsage(fs,
-		"solpack bench [选项]",
+		"solpack bench -file <json文件> [选项]",
 		fmt.Sprintf("对单个 Solana jsonParsed 文件运行压缩、解压与往返无损验证性能基准测试（检测到 %d 个逻辑核心，自动默认 -workers=%d）", numCPU, autoW),
 	)
-	filePath := fs.String("file", defaultDatasetPath, "`路径` 输入原始 JSON 文件路径")
+	filePath := fs.String("file", "", "`路径` 输入原始 JSON 文件路径（必填）")
 	workers := fs.Int("workers", autoW, fmt.Sprintf("`数量` 并行工作协程数（上限 %d）", solpack.MaxWorkers))
 	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（27 = 128 MiB；0 表示禁用；有效范围 10..31）")
 	check := fs.Bool("check", true, "写入 Zstd XXH64 帧完整性校验和 (--check)")
@@ -418,6 +415,11 @@ func cmdBench(args []string, stdout, stderr io.Writer) int {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 1
+	}
+	if *filePath == "" {
+		fmt.Fprintln(stderr, "错误: 必须指定 -file 参数")
+		fs.Usage()
 		return 1
 	}
 	if !validateLongWindowLog(*longLog, stderr) {

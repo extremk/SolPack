@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            bin: solpack
+            archive: tar.gz
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            bin: solpack.exe
+            archive: zip
+
+    env:
+      CGO_ENABLED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify C toolchain (CGO)
+        run: gcc --version
+
+      - name: Run tests
+        run: go test -count=1 ./pkg/... ./internal/... ./cmd/...
+
+      - name: Build binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -o "dist/${{ matrix.bin }}" ./cmd/solpack
+          "./dist/${{ matrix.bin }}" version
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG_DIR="solpack_${TAG}_${{ matrix.goos }}_${{ matrix.goarch }}"
+          mkdir -p "release/${PKG_DIR}"
+          cp "dist/${{ matrix.bin }}" LICENSE README.md README_EN.md CHANGELOG.md "release/${PKG_DIR}/"
+          mkdir -p out
+          if [ "${{ matrix.archive }}" = "tar.gz" ]; then
+            tar -C release -czf "out/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          else
+            (cd release && 7z a -tzip "../out/${PKG_DIR}.zip" "${PKG_DIR}")
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: out/*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+            artifacts/SHA256SUMS.txt

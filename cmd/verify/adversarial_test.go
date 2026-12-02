@@ -201,7 +201,14 @@ func TestZstdFrameHeaderWindowCompliance(t *testing.T) {
 }
 
 func TestRealDatasetFirst3BlocksSliceAudit(t *testing.T) {
-	f, err := os.Open(CanonicalDatasetPath)
+	datasetPath := os.Getenv("SOLPACK_DATASET_PATH")
+	if datasetPath == "" {
+		datasetPath = CanonicalDatasetPath
+	}
+	if datasetPath == "" {
+		t.Skip("SOLPACK_DATASET_PATH not set; skipping local real-dataset test")
+	}
+	f, err := os.Open(datasetPath)
 	if err != nil {
 		t.Skipf("canonical dataset not present: %v", err)
 	}

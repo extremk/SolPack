@@ -20,10 +20,15 @@ type blockJob struct {
 }
 
 func main() {
-	inputPath := flag.String("in", `X:\Temp\Sol\Solana_443666000-443666999.json`, "input JSON file path")
-	outReport := flag.String("out", `X:\Temp\Sol\tools\profiler\profile_report.md`, "output markdown report path")
+	inputPath := flag.String("in", "", "input JSON file path (required)")
+	outReport := flag.String("out", "profile_report.md", "output markdown report path")
 	workers := flag.Int("workers", 32, "max worker goroutines (<=32)")
 	flag.Parse()
+	if *inputPath == "" {
+		fmt.Fprintln(os.Stderr, "error: -in is required")
+		flag.Usage()
+		os.Exit(1)
+	}
 	if *workers > 32 {
 		*workers = 32
 	}
@@ -279,7 +284,7 @@ func main() {
 	deepElapsed := time.Since(deepStart)
 	fmt.Printf("Deep targeted audit completed in %v\n", deepElapsed)
 
-	report := buildMarkdownReport(global, deep, fileSize, topFramingBytes, prefixBytes, sepCounts, suffixBytes, elapsed+deepElapsed)
+	report := buildMarkdownReport(*inputPath, global, deep, fileSize, topFramingBytes, prefixBytes, sepCounts, suffixBytes, elapsed+deepElapsed)
 	if err := os.WriteFile(*outReport, []byte(report), 0644); err != nil {
 		fmt.Fprintf(os.Stderr, "write report failed: %v\n", err)
 		os.Exit(1)
@@ -347,7 +352,7 @@ func histPercentiles(h map[int]uint64) (minV, p50, p90, p95, p99, maxV int, mean
 	return
 }
 
-func buildMarkdownReport(g *WorkerStats, deep *deepStats, fileSize, topFraming uint64, prefix []byte, sepCounts map[string]uint64, suffix []byte, elapsed time.Duration) string {
+func buildMarkdownReport(datasetPath string, g *WorkerStats, deep *deepStats, fileSize, topFraming uint64, prefix []byte, sepCounts map[string]uint64, suffix []byte, elapsed time.Duration) string {
 	var sb strings.Builder
 	w := func(format string, args ...any) {
 		fmt.Fprintf(&sb, format, args...)
@@ -358,7 +363,7 @@ func buildMarkdownReport(g *WorkerStats, deep *deepStats, fileSize, topFraming u
 	})
 
 	w("# Solana Dataset Structural, Statistical & Lossless-Edge-Case Profile\n\n")
-	w("- **Dataset**: `X:\\Temp\\Sol\\Solana_443666000-443666999.json`\n")
+	w("- **Dataset**: `%s`\n", datasetPath)
 	w("- **Exact File Size**: `%d` bytes (%s)\n", fileSize, fmtBytes(fileSize))
 	w("- **Blocks**: `%d` | **Transactions**: `%d` (avg `%.1f` tx/block)\n", g.BlocksProcessed, g.TxCount, float64(g.TxCount)/float64(g.BlocksProcessed))
 	w("- **Byte Reconciliation**: Top-level framing (`%d` B) + Block bytes (`%d` B) = `%d` B (Token sum match: `%v`, Semantic sum match: `%v`)\n",
