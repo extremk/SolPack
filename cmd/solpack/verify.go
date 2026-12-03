@@ -16,6 +16,86 @@ import (
 	"solpack/pkg/solpack"
 )
 
+type zstFileReadCloser struct {
+	sr *zstdwrap.StreamReader
+	f  *os.File
+}
+
+func (z *zstFileReadCloser) Read(p []byte) (int, error) {
+	return z.sr.Read(p)
+}
+
+func (z *zstFileReadCloser) Close() error {
+	err1 := z.sr.Close()
+	err2 := z.f.Close()
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+// isZstOrigFile returns true when path is a raw-JSON zstd archive (e.g. *.json.zst)
+// rather than a plain .json file or a .slpk.zst solpack archive.
+func isZstOrigFile(path string) bool {
+	lower := strings.ToLower(path)
+	return strings.HasSuffix(lower, ".zst") && !strings.HasSuffix(lower, slpkZstExt)
+}
+
+// openOrigJSONStream opens origPath for sequential reading of raw JSON bytes.
+// For plain JSON files it returns the *os.File as both reader and seeker; for
+// legacy .json.zst archives it streams through zstdwrap.NewStreamReader (with
+// full windowLogMax=31 and automatic RFC 8878 XXH64 verification) and returns
+// origFile == nil.
+func openOrigJSONStream(origPath string) (rc io.ReadCloser, origFile *os.File, err error) {
+	f, err := os.Open(origPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !isZstOrigFile(origPath) {
+		return f, f, nil
+	}
+	sr, err := zstdwrap.NewStreamReader(bufio.NewReaderSize(f, 1<<20))
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return &zstFileReadCloser{sr: sr, f: f}, nil, nil
+}
+
+// hashOrigJSONFile returns the XXH3-128 hex digest and exact raw JSON byte count
+// for either a plain .json file or a legacy .json.zst archive.
+func hashOrigJSONFile(origPath string) (string, int64, error) {
+	if !isZstOrigFile(origPath) {
+		return hashFile(origPath)
+	}
+	rc, _, err := openOrigJSONStream(origPath)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rc.Close()
+
+	bp := hashFileBufPool.Get().(*[]byte)
+	buf := *bp
+	defer hashFileBufPool.Put(bp)
+
+	h := newVerifyHasher()
+	var total int64
+	for {
+		n, rerr := rc.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			_, _ = h.Write(buf[:n])
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return "", 0, rerr
+		}
+	}
+	return formatXXH3(h.Sum128()), total, nil
+}
+
 const (
 	diffSnippetBeforeBytes = 60
 	diffSnippetAfterBytes  = 60
@@ -43,6 +123,182 @@ type verifyResult struct {
 	Stage           ErrorStage
 	Err             error
 	Diff            *DiffDiagnostic
+}
+
+// fallbackDetails summarizes raw fallback entries in SecFraming for research logging.
+type fallbackDetails struct {
+	TotalBytes     int64
+	Items          int
+	BlockFallbacks int
+	TxFallbacks    int
+	AuxFallbacks   int
+	Samples        []FallbackSample
+}
+
+var (
+	knownBlockKeys = map[string]struct{}{
+		"blockHeight": {}, "blockNumber": {}, "blockTime": {}, "blockhash": {},
+		"parentSlot": {}, "previousBlockhash": {}, "transactions": {}, "numRewardPartitions": {},
+	}
+	knownTxKeys = map[string]struct{}{
+		"meta": {}, "transaction": {}, "version": {},
+	}
+)
+
+// extractTopLevelObjectKeys scans a JSON object byte slice at depth 1 and returns
+// its top-level key names in appearance order (bounded, zero full-JSON unmarshaling).
+func extractTopLevelObjectKeys(b []byte) []string {
+	n := len(b)
+	i := 0
+	for i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	if i >= n || b[i] != '{' {
+		return nil
+	}
+	i++
+	var keys []string
+	depth := 1
+	expectKey := true
+	for i < n && depth > 0 {
+		c := b[i]
+		if c == '"' {
+			start := i + 1
+			i++
+			for i < n {
+				if b[i] == '\\' {
+					i += 2
+					continue
+				}
+				if b[i] == '"' {
+					break
+				}
+				i++
+			}
+			if i >= n {
+				break
+			}
+			if depth == 1 && expectKey {
+				key := string(b[start:i])
+				j := i + 1
+				for j < n && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
+					j++
+				}
+				if j < n && b[j] == ':' {
+					keys = append(keys, key)
+					expectKey = false
+				}
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+		case ',':
+			if depth == 1 {
+				expectKey = true
+			}
+		}
+		i++
+	}
+	return keys
+}
+
+func formatFallbackPreview(item []byte) (head, tail string) {
+	const maxHead, maxTail = 300, 200
+	var sb strings.Builder
+	if len(item) <= maxHead {
+		writeEscapedBytes(&sb, item)
+		return sb.String(), ""
+	}
+	writeEscapedBytes(&sb, item[:maxHead])
+	head = sb.String()
+	sb.Reset()
+	writeEscapedBytes(&sb, item[len(item)-maxTail:])
+	tail = sb.String()
+	return head, tail
+}
+
+func classifyFallbackItem(item []byte) (kind string, extraKeys []string) {
+	keys := extractTopLevelObjectKeys(item)
+	if len(keys) == 0 {
+		return "aux", nil
+	}
+	hasBlockMarker, hasTxMarker := false, false
+	for _, k := range keys {
+		if k == "transactions" || k == "blockhash" || k == "parentSlot" {
+			hasBlockMarker = true
+		} else if k == "meta" || k == "transaction" {
+			hasTxMarker = true
+		}
+	}
+	if hasBlockMarker {
+		for _, k := range keys {
+			if _, ok := knownBlockKeys[k]; !ok {
+				extraKeys = append(extraKeys, k)
+			}
+		}
+		return "block", extraKeys
+	}
+	if hasTxMarker {
+		for _, k := range keys {
+			if _, ok := knownTxKeys[k]; !ok {
+				extraKeys = append(extraKeys, k)
+			}
+		}
+		return "tx", extraKeys
+	}
+	return "aux", nil
+}
+
+// inspectFallbackDetails extracts exact fallback byte size, item counts by kind,
+// and up to 3 compact samples with unknown top-level keys from SecFraming.
+// Zero extra work when no fallback bytes exist.
+func inspectFallbackDetails(ci *solpack.ContainerInfo) fallbackDetails {
+	var fd fallbackDetails
+	if ci == nil {
+		return fd
+	}
+	for _, s := range ci.Sections {
+		if s.ID == solpack.SecFraming {
+			_, rFB, err := solpack.DecodeFramingAndFallbacks(s.Data)
+			if err != nil || rFB == nil || rFB.Remaining() == 0 {
+				return fd
+			}
+			fd.TotalBytes = int64(rFB.Remaining())
+			for rFB.Remaining() > 0 {
+				item, err := rFB.ReadLenBytes()
+				if err != nil {
+					break
+				}
+				fd.Items++
+				kind, extra := classifyFallbackItem(item)
+				switch kind {
+				case "block":
+					fd.BlockFallbacks++
+				case "tx":
+					fd.TxFallbacks++
+				default:
+					fd.AuxFallbacks++
+				}
+				if len(fd.Samples) < 3 {
+					head, tail := formatFallbackPreview(item)
+					fd.Samples = append(fd.Samples, FallbackSample{
+						Kind:      kind,
+						Bytes:     len(item),
+						ExtraKeys: extra,
+						Head:      head,
+						Tail:      tail,
+					})
+				}
+			}
+			return fd
+		}
+	}
+	return fd
 }
 
 // inspectFallbackBytes returns the byte size of the raw fallback substream inside
@@ -119,8 +375,11 @@ func verifyCompressedFile(zstPath, origPath, origHash string, origSize int64, wo
 		if st.IsDir() {
 			return fail(StageStat, fmt.Errorf("original path %s is a directory", origPath))
 		}
-		h, sz, err := hashFile(origPath)
+		h, sz, err := hashOrigJSONFile(origPath)
 		if err != nil {
+			if isZstOrigFile(origPath) {
+				return fail(StageSourceZstd, fmt.Errorf("decompress/hash original %s: %w", origPath, err))
+			}
 			return fail(StageHash, fmt.Errorf("hash original %s: %w", origPath, err))
 		}
 		origHash, origSize, res.OrigHash, res.OrigBytes = h, sz, h, sz
@@ -232,14 +491,20 @@ func verifyCompressedFile(zstPath, origPath, origHash string, origSize int64, wo
 	return res
 }
 
-// braceTracker tracks line numbers and top-level JSON object block boundaries in O(1) memory.
+// braceTracker tracks line numbers and top-level JSON object block boundaries in O(1) memory
+// (or captures bounded block/file prefixes when diffing non-seekable .json.zst streams).
 type braceTracker struct {
-	line       int64
-	depth      int
-	inStr      bool
-	escaped    bool
-	blockIndex int
-	blockStart int64
+	line             int64
+	depth            int
+	inStr            bool
+	escaped          bool
+	blockIndex       int
+	blockStart       int64
+	captureStream    bool
+	captureFull      bool
+	curBlock         []byte
+	curBlockOverflow bool
+	fullPrefix       []byte
 }
 
 func newBraceTracker() *braceTracker {
@@ -251,6 +516,9 @@ func (t *braceTracker) step(c byte, absOffset int64) bool {
 	if c == '\n' {
 		t.line++
 	}
+	if t.captureFull && len(t.fullPrefix) < maxSemanticBlockBytes {
+		t.fullPrefix = append(t.fullPrefix, c)
+	}
 	if t.inStr {
 		if t.escaped {
 			t.escaped = false
@@ -259,21 +527,72 @@ func (t *braceTracker) step(c byte, absOffset int64) bool {
 		} else if c == '"' {
 			t.inStr = false
 		}
+		if t.captureStream && t.depth > 0 && !t.curBlockOverflow {
+			if len(t.curBlock) >= maxSemanticBlockBytes {
+				t.curBlockOverflow = true
+				t.curBlock = nil
+			} else {
+				t.curBlock = append(t.curBlock, c)
+			}
+		}
 		return false
 	}
 	switch c {
 	case '"':
 		t.inStr = true
+		if t.captureStream && t.depth > 0 && !t.curBlockOverflow {
+			if len(t.curBlock) >= maxSemanticBlockBytes {
+				t.curBlockOverflow = true
+				t.curBlock = nil
+			} else {
+				t.curBlock = append(t.curBlock, c)
+			}
+		}
 	case '{':
 		if t.depth == 0 {
 			t.blockIndex++
 			t.blockStart = absOffset
+			if t.captureStream {
+				t.curBlock = t.curBlock[:0]
+				t.curBlockOverflow = false
+			}
 		}
 		t.depth++
+		if t.captureStream && !t.curBlockOverflow {
+			if len(t.curBlock) >= maxSemanticBlockBytes {
+				t.curBlockOverflow = true
+				t.curBlock = nil
+			} else {
+				t.curBlock = append(t.curBlock, c)
+			}
+		}
 	case '}':
 		if t.depth > 0 {
 			t.depth--
-			return t.depth == 0
+			if t.depth == 0 {
+				if t.captureStream {
+					t.curBlock = t.curBlock[:0]
+					t.curBlockOverflow = false
+				}
+				return true
+			}
+			if t.captureStream && !t.curBlockOverflow {
+				if len(t.curBlock) >= maxSemanticBlockBytes {
+					t.curBlockOverflow = true
+					t.curBlock = nil
+				} else {
+					t.curBlock = append(t.curBlock, c)
+				}
+			}
+		}
+	default:
+		if t.captureStream && t.depth > 0 && !t.curBlockOverflow {
+			if len(t.curBlock) >= maxSemanticBlockBytes {
+				t.curBlockOverflow = true
+				t.curBlock = nil
+			} else {
+				t.curBlock = append(t.curBlock, c)
+			}
 		}
 	}
 	return false
@@ -296,12 +615,12 @@ func diagnoseVerifyMismatch(origPath string, bin []byte, expectedLen, actualLen 
 		ActualLen:       actualLen,
 	}
 
-	origFile, err := os.Open(origPath)
+	origRC, origFile, err := openOrigJSONStream(origPath)
 	if err != nil {
 		diag.SemanticNote = fmt.Sprintf("open orig for diff: %v", err)
 		return diag
 	}
-	defer origFile.Close()
+	defer origRC.Close()
 
 	pr, pw := io.Pipe()
 	decDone := make(chan struct{})
@@ -314,12 +633,16 @@ func diagnoseVerifyMismatch(origPath string, bin []byte, expectedLen, actualLen 
 		<-decDone
 	}()
 
-	origR := bufio.NewReaderSize(origFile, 256<<10)
+	origR := bufio.NewReaderSize(origRC, 256<<10)
 	actR := bufio.NewReaderSize(pr, 256<<10)
 	bufA, bufB := make([]byte, 64<<10), make([]byte, 64<<10)
 	prevTail := make([]byte, 0, diffSnippetBeforeBytes)
 
 	tracker := newBraceTracker()
+	if origFile == nil {
+		tracker.captureStream = true
+		tracker.captureFull = expectedLen > 0 && expectedLen <= maxSemanticBlockBytes
+	}
 	var offset int64
 	var remA, remB []byte
 	var eofA, eofB, found bool
@@ -464,21 +787,29 @@ func checkSemanticDiff(
 	// Case 1: Diff happened inside a top-level block object { ... }.
 	if tracker.blockIndex >= 0 && tracker.blockStart >= 0 && tracker.depth > 0 {
 		prefixLen := diffOffset - tracker.blockStart
-		if prefixLen < 0 || prefixLen > maxSemanticBlockBytes {
+		if prefixLen < 0 || prefixLen > maxSemanticBlockBytes || tracker.curBlockOverflow {
 			diag.SemanticNote = fmt.Sprintf("differing block prefix (%d B) exceeds %d MiB diagnostic cap", prefixLen, maxSemanticBlockBytes>>20)
 			return
 		}
-		prefix := make([]byte, prefixLen)
-		if prefixLen > 0 {
-			if _, err := origFile.ReadAt(prefix, tracker.blockStart); err != nil && err != io.EOF {
-				diag.SemanticNote = fmt.Sprintf("read block prefix: %v", err)
-				return
+		var prefix []byte
+		if origFile != nil {
+			prefix = make([]byte, prefixLen)
+			if prefixLen > 0 {
+				if _, err := origFile.ReadAt(prefix, tracker.blockStart); err != nil && err != io.EOF {
+					diag.SemanticNote = fmt.Sprintf("read block prefix: %v", err)
+					return
+				}
 			}
+		} else {
+			prefix = bytes.Clone(tracker.curBlock)
 		}
 
 		maxTail := maxSemanticBlockBytes - int(prefixLen)
-		tailA, okA := readUntilBlockClose(origR, remA, *tracker, maxTail)
-		tailB, okB := readUntilBlockClose(actR, remB, *tracker, maxTail)
+		// Clear stream-capture flags on value copy before scanning block tail.
+		tailTracker := *tracker
+		tailTracker.captureStream, tailTracker.captureFull, tailTracker.curBlock, tailTracker.fullPrefix = false, false, nil, nil
+		tailA, okA := readUntilBlockClose(origR, remA, tailTracker, maxTail)
+		tailB, okB := readUntilBlockClose(actR, remB, tailTracker, maxTail)
 		blockTag := fmt.Sprintf("block%d", tracker.blockIndex)
 		if !okA || !okB {
 			diag.SemanticNote = "could not isolate complete differing block within 32 MiB cap"
@@ -496,12 +827,17 @@ func checkSemanticDiff(
 
 	// Case 2: Diff outside a block (framing/whitespace/array boundaries).
 	if expectedLen <= maxSemanticBlockBytes && actualLen <= maxSemanticBlockBytes {
-		prefix := make([]byte, diffOffset)
-		if diffOffset > 0 {
-			if _, err := origFile.ReadAt(prefix, 0); err != nil && err != io.EOF {
-				diag.SemanticNote = fmt.Sprintf("read full prefix: %v", err)
-				return
+		var prefix []byte
+		if origFile != nil {
+			prefix = make([]byte, diffOffset)
+			if diffOffset > 0 {
+				if _, err := origFile.ReadAt(prefix, 0); err != nil && err != io.EOF {
+					diag.SemanticNote = fmt.Sprintf("read full prefix: %v", err)
+					return
+				}
 			}
+		} else {
+			prefix = bytes.Clone(tracker.fullPrefix)
 		}
 		restA, errA := io.ReadAll(io.LimitReader(origR, maxSemanticBlockBytes-diffOffset+1))
 		restB, errB := io.ReadAll(io.LimitReader(actR, maxSemanticBlockBytes-diffOffset+1))

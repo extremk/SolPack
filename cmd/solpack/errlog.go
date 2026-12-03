@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	defaultErrorLogName   = "solpack_errors.jsonl"
-	defaultFailedListName = "solpack_failed_files.txt"
-	defaultFailedDirName  = "failed_cases"
+	defaultErrorLogName    = "solpack_errors.jsonl"
+	defaultFailedListName  = "solpack_failed_files.txt"
+	defaultFailedDirName   = "failed_cases"
+	defaultFallbackLogName = "solpack_fallbacks.jsonl"
 )
 
 // ErrorStage identifies the exact pipeline stage where a file failed.
@@ -24,6 +25,7 @@ type ErrorStage string
 
 const (
 	StageStat           ErrorStage = "stat"
+	StageSourceZstd     ErrorStage = "source_zstd_decompress"
 	StageHash           ErrorStage = "hash"
 	StageEncode         ErrorStage = "encode"
 	StageZstdCompress   ErrorStage = "zstd_compress"
@@ -67,22 +69,112 @@ type DiffDiagnostic struct {
 
 // ErrorRecord is a single JSON Lines entry persisted to the error tracking log.
 type ErrorRecord struct {
-	Timestamp         string          `json:"timestamp"`
-	Command           string          `json:"command"`
-	Stage             ErrorStage      `json:"stage"`
-	InputPath         string          `json:"input_path"`
-	OutputPath        string          `json:"output_path,omitempty"`
-	RawBytes          int64           `json:"raw_bytes,omitempty"`
-	SLPKBytes         int64           `json:"slpk_bytes,omitempty"`
-	CompressedBytes   int64           `json:"compressed_bytes,omitempty"`
-	DecodedBytes      int64           `json:"decoded_bytes,omitempty"`
-	HashAlgo          string          `json:"hash_algo,omitempty"`
-	OrigHash          string          `json:"orig_hash,omitempty"`
-	DecodedHash       string          `json:"decoded_hash,omitempty"`
-	Error             string          `json:"error"`
-	StackTrace        string          `json:"stack_trace,omitempty"`
-	Diff              *DiffDiagnostic `json:"diff,omitempty"`
-	FailedArchivePath string          `json:"failed_archive_path,omitempty"`
+	Timestamp             string          `json:"timestamp"`
+	Command               string          `json:"command"`
+	Stage                 ErrorStage      `json:"stage"`
+	InputPath             string          `json:"input_path"`
+	OutputPath            string          `json:"output_path,omitempty"`
+	SourceCompressedBytes int64           `json:"source_compressed_bytes,omitempty"`
+	RawBytes              int64           `json:"raw_bytes,omitempty"`
+	SLPKBytes             int64           `json:"slpk_bytes,omitempty"`
+	CompressedBytes       int64           `json:"compressed_bytes,omitempty"`
+	DecodedBytes          int64           `json:"decoded_bytes,omitempty"`
+	HashAlgo              string          `json:"hash_algo,omitempty"`
+	OrigHash              string          `json:"orig_hash,omitempty"`
+	DecodedHash           string          `json:"decoded_hash,omitempty"`
+	Error                 string          `json:"error"`
+	StackTrace            string          `json:"stack_trace,omitempty"`
+	Diff                  *DiffDiagnostic `json:"diff,omitempty"`
+	FailedArchivePath     string          `json:"failed_archive_path,omitempty"`
+}
+
+// FallbackSample captures a compact preview and classification of an individual
+// raw fallback entry inside SecFraming for offline codec research.
+type FallbackSample struct {
+	Kind      string   `json:"kind"` // "block", "tx", or "aux"
+	Bytes     int      `json:"bytes"`
+	ExtraKeys []string `json:"extra_keys,omitempty"`
+	Head      string   `json:"head"`
+	Tail      string   `json:"tail,omitempty"`
+}
+
+// FallbackRecord is a single JSON Lines entry persisted to solpack_fallbacks.jsonl
+// whenever a successfully encoded/converted file contains raw fallback bytes.
+type FallbackRecord struct {
+	Timestamp             string           `json:"timestamp"`
+	Command               string           `json:"command"`
+	InputPath             string           `json:"input_path"`
+	OutputPath            string           `json:"output_path,omitempty"`
+	SourceCompressedBytes int64            `json:"source_compressed_bytes,omitempty"`
+	RawBytes              int64            `json:"raw_bytes,omitempty"`
+	CompressedBytes       int64            `json:"compressed_bytes,omitempty"`
+	NumBlocks             uint32           `json:"num_blocks,omitempty"`
+	NumTxs                uint32           `json:"num_txs,omitempty"`
+	FallbackBytes         int64            `json:"fallback_bytes"`
+	FallbackPct           float64          `json:"fallback_pct,omitempty"`
+	FallbackItems         int              `json:"fallback_items"`
+	BlockFallbacks        int              `json:"block_fallbacks,omitempty"`
+	TxFallbacks           int              `json:"tx_fallbacks,omitempty"`
+	AuxFallbacks          int              `json:"aux_fallbacks,omitempty"`
+	Samples               []FallbackSample `json:"samples,omitempty"`
+}
+
+// FallbackLogger writes JSON Lines fallback diagnostics with mutex synchronization
+// and immediate fsync durability. The file is created lazily on the first fallback.
+type FallbackLogger struct {
+	path  string
+	mu    sync.Mutex
+	f     *os.File
+	count atomic.Int64
+}
+
+func NewFallbackLogger(path string) *FallbackLogger {
+	return &FallbackLogger{path: path}
+}
+
+func (l *FallbackLogger) Path() string {
+	if l == nil {
+		return ""
+	}
+	return l.path
+}
+
+func (l *FallbackLogger) Count() int64 {
+	if l == nil {
+		return 0
+	}
+	return l.count.Load()
+}
+
+func (l *FallbackLogger) Log(rec FallbackRecord) error {
+	if l == nil || l.path == "" {
+		return nil
+	}
+	if rec.Timestamp == "" {
+		rec.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("marshal fallback record: %w", err)
+	}
+	line = append(line, '\n')
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := appendSyncFile(l.path, "fallback log", &l.f, line); err != nil {
+		return err
+	}
+	l.count.Add(1)
+	return nil
+}
+
+func (l *FallbackLogger) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return syncCloseFile(&l.f)
 }
 
 // ErrorLogger writes JSON Lines error records (and an optional companion
@@ -249,7 +341,7 @@ func sanitizeReproBase(relPath, inputPath string) string {
 	}
 	base := filepath.Base(src)
 	lower := strings.ToLower(base)
-	for _, ext := range [...]string{slpkZstExt, ".json", ".zst", ".slpk"} {
+	for _, ext := range [...]string{slpkZstExt, jsonZstExt, ".json", ".zst", ".slpk"} {
 		if strings.HasSuffix(lower, ext) {
 			base = base[:len(base)-len(ext)]
 			break

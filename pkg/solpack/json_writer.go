@@ -90,6 +90,9 @@ func estBlockJSONBytes(arch *DecodedArchive, blockIdx int) int {
 		return int(blk.RawFallbackLen)
 	}
 	est := 260
+	if blk.HasNumRewardPartitions {
+		est += 36
+	}
 	txEnd := blk.TxStart + blk.TxCount
 	for ti := blk.TxStart; ti < txEnd; ti++ {
 		tx := &arch.Txs[ti]
@@ -461,11 +464,21 @@ func renderBlock(dst []byte, arch *DecodedArchive, blockIdx int) []byte {
 	DecodeKeyOrder(blk.Order, 7, GoBaseBlock, perm[:])
 
 	dst = append(dst, '{')
-	for i := 0; i < 7; i++ {
-		if i > 0 {
+	totalKeys := 7
+	if blk.HasNumRewardPartitions {
+		totalKeys = 8
+	}
+	stdIdx := 0
+	for outIdx := 0; outIdx < totalKeys; outIdx++ {
+		if outIdx > 0 {
 			dst = append(dst, ',')
 		}
-		switch perm[i] {
+		if blk.HasNumRewardPartitions && outIdx == int(blk.NumRewardPartitionsPos) {
+			dst = append(dst, `"numRewardPartitions":`...)
+			dst = appendUintFast(dst, blk.NumRewardPartitions)
+			continue
+		}
+		switch perm[stdIdx] {
 		case 0:
 			dst = append(dst, `"blockHeight":`...)
 			dst = appendUintFast(dst, blk.BlockHeight)
@@ -496,6 +509,7 @@ func renderBlock(dst []byte, arch *DecodedArchive, blockIdx int) []byte {
 			}
 			dst = append(dst, ']')
 		}
+		stdIdx++
 	}
 	return append(dst, '}')
 }

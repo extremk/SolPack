@@ -614,12 +614,17 @@ func parseArenasFromReaderBrace(r io.Reader, workers int) ([]*StripeArena, Frami
 	var suffix []byte
 	fa := framingAcc{uniform: true}
 
-	type blkJob struct {
-		idx int
-		raw []byte
+	const (
+		readerBatchMaxBytes  = 16 << 20
+		readerBatchMaxBlocks = 16
+	)
+	type blkBatchJob struct {
+		idx    int
+		blocks [][]byte
+		bytes  int
 	}
 	w := resolveWorkers(workers)
-	jobsCh := make(chan blkJob, w*2)
+	jobsCh := make(chan blkBatchJob, w)
 	var mu sync.Mutex
 	var results []*StripeArena
 	var wg sync.WaitGroup
@@ -628,8 +633,11 @@ func parseArenasFromReaderBrace(r io.Reader, workers int) ([]*StripeArena, Frami
 		go func() {
 			defer wg.Done()
 			for j := range jobsCh {
-				ps := newStripeParserState(len(j.raw))
-				ps.parseSingleBlockOrFallback(j.raw)
+				ps := newStripeParserState(j.bytes)
+				for k, raw := range j.blocks {
+					ps.parseSingleBlockOrFallback(raw)
+					j.blocks[k] = nil
+				}
 				mu.Lock()
 				if j.idx >= len(results) {
 					need := j.idx + 1
@@ -645,6 +653,19 @@ func parseArenasFromReaderBrace(r io.Reader, workers int) ([]*StripeArena, Frami
 				mu.Unlock()
 			}
 		}()
+	}
+
+	batchIdx := 0
+	var curBlocks [][]byte
+	curBytes := 0
+	flushBatch := func() {
+		if len(curBlocks) == 0 {
+			return
+		}
+		jobsCh <- blkBatchJob{idx: batchIdx, blocks: curBlocks, bytes: curBytes}
+		batchIdx++
+		curBlocks = nil
+		curBytes = 0
 	}
 
 	blkCount := 0
@@ -672,7 +693,12 @@ func parseArenasFromReaderBrace(r io.Reader, workers int) ([]*StripeArena, Frami
 		if readErr != nil {
 			break
 		}
-		jobsCh <- blkJob{idx: blkCount, raw: bytes.Clone(buf[blockStart:pos])}
+		rawBlk := bytes.Clone(buf[blockStart:pos])
+		curBlocks = append(curBlocks, rawBlk)
+		curBytes += len(rawBlk)
+		if curBytes >= readerBatchMaxBytes || len(curBlocks) >= readerBatchMaxBlocks {
+			flushBatch()
+		}
 		blkCount++
 
 		gapStart := pos
@@ -699,6 +725,9 @@ func parseArenasFromReaderBrace(r io.Reader, workers int) ([]*StripeArena, Frami
 			suffix = bytes.Clone(buf[gapStart:filled])
 			break
 		}
+	}
+	if readErr == nil {
+		flushBatch()
 	}
 	close(jobsCh)
 	wg.Wait()
@@ -1239,8 +1268,8 @@ func (ps *stripeParserState) parseBlockBody(p *jsonCursor) bool {
 		return false
 	}
 	blk := CompactBlock{TxStart: uint32(len(ps.arena.Txs))}
-	ko := objKeys{limit: 7}
-	var perm [7]uint8
+	ko := objKeys{limit: 8}
+	var perm [8]uint8
 
 	for more := true; more; {
 		k, ok := ko.next(p)
@@ -1290,6 +1319,9 @@ func (ps *stripeParserState) parseBlockBody(p *jsonCursor) bool {
 					}
 				}
 			}
+		case "numRewardPartitions":
+			fi = 7
+			blk.NumRewardPartitions, ok = p.readUint64()
 		default:
 			return false
 		}
@@ -1297,11 +1329,26 @@ func (ps *stripeParserState) parseBlockBody(p *jsonCursor) bool {
 			return false
 		}
 	}
-	if ko.seen != 0x7F {
+	switch ko.seen {
+	case 0x7F:
+		blk.Order = EncodeKeyOrder(perm[:7], GoBaseBlock)
+	case 0xFF:
+		blk.HasNumRewardPartitions = true
+		var perm7 [7]uint8
+		j := 0
+		for i := 0; i < 8; i++ {
+			if perm[i] == 7 {
+				blk.NumRewardPartitionsPos = uint8(i)
+			} else {
+				perm7[j] = perm[i]
+				j++
+			}
+		}
+		blk.Order = EncodeKeyOrder(perm7[:7], GoBaseBlock)
+	default:
 		return false
 	}
 	blk.TxCount = uint32(len(ps.arena.Txs)) - blk.TxStart
-	blk.Order = EncodeKeyOrder(perm[:7], GoBaseBlock)
 	ps.arena.Blocks = append(ps.arena.Blocks, blk)
 	return true
 }

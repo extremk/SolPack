@@ -328,7 +328,8 @@ func EncodeBlockHeaders(arenas []*StripeArena, d *GlobalDict) []byte {
 			}
 			bhID, pBHID := d.BlockhashID[blk.Blockhash], d.BlockhashID[blk.PreviousBlockhash]
 			fl := bflag(prevBlk != nil && !prevBlk.HasFallback && blk.PreviousBlockhash == prevBlk.Blockhash, 2) |
-				bflag(blk.BlockNumber > 0 && blk.ParentSlot == blk.BlockNumber-1, 4)
+				bflag(blk.BlockNumber > 0 && blk.ParentSlot == blk.BlockNumber-1, 4) |
+				bflag(blk.HasNumRewardPartitions, 8)
 			w.PutByte(fl)
 			if prevBlk == nil || prevBlk.HasFallback {
 				w.WriteUvarint(blk.BlockNumber)
@@ -348,6 +349,10 @@ func EncodeBlockHeaders(arenas []*StripeArena, d *GlobalDict) []byte {
 				w.WriteUvarint(uint64(pBHID))
 			}
 			w.WriteUvarint(uint64(blk.TxCount))
+			if blk.HasNumRewardPartitions {
+				w.PutByte(blk.NumRewardPartitionsPos)
+				w.WriteUvarint(blk.NumRewardPartitions)
+			}
 			prevBlk, prevBHID = blk, bhID
 		}
 	}
@@ -397,8 +402,16 @@ func DecodeBlockHeaders(data []byte, rFallback *ByteReader, numBlocks int, bhStr
 			prevBHID = uint32(sc.uvarint())
 		}
 		txCnt := sc.uvarint()
+		if fl&8 != 0 {
+			blk.HasNumRewardPartitions = true
+			blk.NumRewardPartitionsPos = sc.u8()
+			blk.NumRewardPartitions = sc.uvarint()
+		}
 		if sc.err != nil {
 			return sc.err
+		}
+		if blk.HasNumRewardPartitions && blk.NumRewardPartitionsPos > 7 {
+			return fmt.Errorf("solpack: block %d invalid numRewardPartitions pos %d", bi, blk.NumRewardPartitionsPos)
 		}
 		if int(bhID) >= numBH || int(prevBHID) >= numBH {
 			return fmt.Errorf("solpack: block %d blockhash id out of range (%d,%d >= %d)", bi, bhID, prevBHID, numBH)

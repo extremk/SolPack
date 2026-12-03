@@ -9,7 +9,7 @@ import (
 
 const (
 	MagicHeader    = "SLPK"
-	FormatVersion  = uint16(9)
+	FormatVersion  = uint16(11)
 	MaxWorkers     = 32
 	InvalidGID     = ^uint32(0)
 	InvalidLocalPK = ^uint32(0)
@@ -409,21 +409,23 @@ const (
 // =============================================================================
 
 type CompactBlock struct {
-	BlockHeight       uint64
-	BlockNumber       uint64
-	BlockTime         int64
-	ParentSlot        uint64
-	Blockhash         [32]byte // encode only
-	PreviousBlockhash [32]byte // encode only
-	BlockhashID       uint32   // decode only
-	PrevBlockhashID   uint32   // decode only
-	TxStart           uint32
-	TxCount           uint32
-	RawFallbackOff    uint32
-	RawFallbackLen    uint32
-	Order             uint16 // key-order code (0=sorted, 1..7=Go-map cyclic rot, 8..=Lehmer rank)
-	HasFallback       bool
-	_pad              byte
+	BlockHeight            uint64
+	BlockNumber            uint64
+	BlockTime              int64
+	ParentSlot             uint64
+	NumRewardPartitions    uint64
+	Blockhash              [32]byte // encode only
+	PreviousBlockhash      [32]byte // encode only
+	BlockhashID            uint32   // decode only
+	PrevBlockhashID        uint32   // decode only
+	TxStart                uint32
+	TxCount                uint32
+	RawFallbackOff         uint32
+	RawFallbackLen         uint32
+	Order                  uint16 // 7-key order code (0=sorted, 1..7=Go-map cyclic rot, 8..=Lehmer rank)
+	HasFallback            bool
+	HasNumRewardPartitions bool
+	NumRewardPartitionsPos uint8 // 0..7 insertion index among the 8 top-level keys when HasNumRewardPartitions
 }
 
 type CompactTx struct {

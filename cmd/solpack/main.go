@@ -25,17 +25,26 @@ func usage(w io.Writer) {
 	numCPU := runtime.NumCPU()
 	autoT := defaultThreadsForCPU(numCPU)
 	maxT := maxBatchThreadsForCPU(numCPU)
-	fmt.Fprintf(w, `solpack — 100%% 字节级无损 Solana jsonParsed 区块压缩工具 (v%d, 流式 zstd L%d %s, --long=%d --check)
+	fmt.Fprintf(w, `solpack — 100%% 字节级无损 Solana jsonParsed 区块压缩与格式转换工具 (v%d, 流式 zstd L%d %s, --long=%d --check)
 
 检测到 CPU: %d 个逻辑核心 -> 自动默认 -threads=%d（逻辑核心数的一半；上限 %d）
 
 用法:
+  格式转换（旧版 .json.zst -> 新版 .slpk.zst，流式无临时 JSON，默认随机打乱顺序与严格 XXH3-128 校验）:
+    solpack convert    -in <旧版目录|文件> [-out <目标目录|文件>] [-threads %d] [-jobs 0] [-shuffle=true] [-seed 0]
+                       [-long %d] [-check=true] [-verify=true] [-error-log <路径>] [-failed-list <路径>]
+                       [-failed-dir <目录>] [-fallback-log <路径>] [-recursive=true] [-pattern "*.json.zst"]
+                       [-skip-existing=true] [-delete-source=false]
+
   直接压缩（默认模式）:
     solpack -in <目录|文件> [-out <目录|文件>] [-threads %d] [-jobs 0] [-long %d] [-check=true] [-verify=true]
             [-error-log <路径>] [-failed-list <路径>] [-failed-dir <目录>] [-recursive=true] [-pattern "*.json"]
             [-skip-existing=true] [-delete-source=false]
 
   子命令:
+    solpack convert    -in <旧版目录|文件> [-out <目标目录|文件>] [-threads %d] [-jobs 0] [-long %d] [-check=true] [-verify=true]
+                       [-error-log <路径>] [-failed-list <路径>] [-failed-dir <目录>] [-recursive=true] [-pattern "*.json.zst"]
+                       [-skip-existing=true] [-delete-source=false]
     solpack compress   -in <目录|文件> [-out <目录|文件>] [-threads %d] [-jobs 0] [-long %d] [-check=true] [-verify=true]
                        [-error-log <路径>] [-failed-list <路径>] [-failed-dir <目录>] [-recursive=true] [-pattern "*.json"]
                        [-skip-existing=true] [-delete-source=false]
@@ -56,13 +65,14 @@ func usage(w io.Writer) {
     -skip-existing      跳过已存在的输出文件（默认 true；传 -skip-existing=false 强制覆盖）
     -long W             Zstd 长距离匹配窗口 windowLog（默认 %d = 128 MiB；0 表示禁用；有效范围 10..31）
     -check              写入/校验 Zstd XXH64 帧完整性校验和（默认 true）
-    -verify             压缩后自动解压并逐字节比对 xxHash (XXH3-128)（默认 true）
-    -delete-source      验证通过并原子落盘后删除源 JSON 文件（默认 false）
+    -verify             压缩/转换后自动解压并逐字节比对 xxHash (XXH3-128)（默认 true）
+    -delete-source      验证通过并原子落盘后删除源文件（默认 false）
     -error-log 路径     JSONL 错误日志路径（默认 <输出目录>/solpack_errors.jsonl；仅出错时创建）
     -failed-list 路径   失败输入文件清单路径（默认 <日志目录>/solpack_failed_files.txt；传 "" 禁用）
     -failed-dir 目录    失败区块复现 JSON 与失败归档保存目录（默认 <日志目录>/failed_cases；传 "" 禁用）
 
   命令别名:
+    repack -> convert
     encode -> compress
     decode -> decompress
 
@@ -70,6 +80,8 @@ func usage(w io.Writer) {
     solpack <子命令> -h    或    solpack help <子命令>
 `, solpack.FormatVersion, zstdwrap.TargetLevel, zstdwrap.TargetStrategy, zstdwrap.DefaultWindowLog,
 		numCPU, autoT, maxT,
+		autoT, zstdwrap.DefaultWindowLog,
+		autoT, zstdwrap.DefaultWindowLog,
 		autoT, zstdwrap.DefaultWindowLog,
 		autoT, zstdwrap.DefaultWindowLog,
 		autoT,
@@ -169,6 +181,8 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 		switch args[1] {
+		case "convert", "repack":
+			return cmdConvert(ctx, []string{"-h"}, stdout, stdout)
 		case "compress", "encode":
 			return cmdCompress(ctx, []string{"-h"}, stdout, stdout)
 		case "decompress", "decode":
@@ -186,6 +200,8 @@ func runCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	case "version", "-version", "--version":
 		return cmdVersion(args[1:], stdout, stderr)
+	case "convert", "repack":
+		return cmdConvert(ctx, args[1:], stdout, stderr)
 	case "compress", "encode":
 		return cmdCompress(ctx, args[1:], stdout, stderr)
 	case "decompress", "decode":
@@ -218,6 +234,71 @@ func cmdVersion(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "solpack v%d | libzstd %s (%d) | stream zstd level=%d strategy=%s long=%d (128 MiB) check=true | xxHash: %s | cpu=%d logical (default threads=%d)\n",
 		solpack.FormatVersion, vStr, vNum, zstdwrap.TargetLevel, zstdwrap.TargetStrategy,
 		zstdwrap.DefaultWindowLog, xxhashLabel(), numCPU, defaultThreadsForCPU(numCPU))
+	return 0
+}
+
+func cmdConvert(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	numCPU := runtime.NumCPU()
+	autoT, maxT := defaultThreadsForCPU(numCPU), maxBatchThreadsForCPU(numCPU)
+
+	fs := flag.NewFlagSet("convert", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	setChineseFlagUsage(fs,
+		"solpack convert -in <旧版目录|文件> [-out <目标目录|文件>] [选项]  （别名 repack）",
+		fmt.Sprintf("将旧版 .json.zst 压缩包流式转换为新版 .slpk.zst（无临时 JSON 落盘，默认严格 XXH3-128 往返校验；检测到 %d 个逻辑核心，自动默认 -threads=%d，上限 %d）", numCPU, autoT, maxT),
+	)
+	inPath := fs.String("in", "", "`路径` 输入旧版 .json.zst 文件或目录（必填）")
+	outPath := fs.String("out", "", "`路径` 输出新版 .slpk.zst 文件或目录（默认保存在输入同目录）")
+	threads := fs.Int("threads", autoT, fmt.Sprintf("`数量` 总工作线程数（%d 个逻辑核心的一半，上限 %d）", numCPU, maxT))
+	workersAlias := fs.Int("workers", 0, "`数量` -threads 的旧版别名（已废弃）")
+	jobs := fs.Int("jobs", 0, "`数量` 并发处理的文件数（0 表示按内存安全策略自动分配）")
+	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（27 = 128 MiB；0 表示禁用；有效范围 10..31）")
+	check := fs.Bool("check", true, "写入并校验 Zstd XXH64 帧完整性校验和 (--check)")
+	verify := fs.Bool("verify", true, "转换后自动解压 .slpk.zst 并与原始 JSON 逐字节比对 xxHash (XXH3-128)")
+	errorLog := fs.String("error-log", "", "`路径` JSONL 错误日志路径（默认 <输出目录>/solpack_errors.jsonl）")
+	failedList := fs.String("failed-list", "", "`路径` 失败输入文件清单路径（默认 <日志目录>/solpack_failed_files.txt；传 \"\" 禁用）")
+	failedDir := fs.String("failed-dir", "", "`目录` 失败区块复现 JSON 与失败归档保存目录（默认 <日志目录>/failed_cases；传 \"\" 禁用）")
+	fallbackLog := fs.String("fallback-log", "", "`路径` 触发 fallback 的文件研究日志路径（默认 <日志目录>/solpack_fallbacks.jsonl；传 \"\" 禁用）")
+	recursive := fs.Bool("recursive", true, "递归检查子目录中的文件（传 -recursive=false 仅扫描顶层目录）")
+	pattern := fs.String("pattern", "*"+jsonZstExt, "`通配符` 当 -in 为目录时的文件名匹配模式")
+	skipExisting := fs.Bool("skip-existing", true, "跳过已存在的 .slpk.zst 输出文件，支持断点续传（传 -skip-existing=false 强制覆盖）")
+	deleteSource := fs.Bool("delete-source", false, "严格校验通过并原子落盘后删除源 .json.zst 文件（默认关闭）")
+	shuffle := fs.Bool("shuffle", true, "读取目录内所有文件后随机打乱处理顺序，便于尽早发现全量区间内的异常与 fallback（传 -shuffle=false 按路径顺序处理）")
+	seed := fs.Int64("seed", 0, "`整数` 随机打乱种子（0 表示自动生成随机种子，并输出在启动日志中）")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 1
+	}
+	if *inPath == "" {
+		fmt.Fprintln(stderr, "错误: 必须指定 -in 参数")
+		fs.Usage()
+		return 1
+	}
+	if !validateLongWindowLog(*longLog, stderr) {
+		return 1
+	}
+
+	seen := visitedFlagMap(fs)
+	tVal := *threads
+	if *workersAlias > 0 && !seen["threads"] {
+		tVal = *workersAlias
+	}
+	sum := runBatchConvert(ctx, convertConfig{
+		InPath: *inPath, OutPath: *outPath, Threads: tVal, Jobs: *jobs,
+		Verify: *verify, DisableCheck: !*check, DisableLong: *longLog == 0, LongWindowLog: *longLog,
+		ErrorLogPath: *errorLog, FailedListPath: *failedList, DisableFailedList: seen["failed-list"] && *failedList == "",
+		FailedDir: *failedDir, DisableFailedDir: seen["failed-dir"] && *failedDir == "",
+		FallbackLogPath: *fallbackLog, DisableFallbackLog: seen["fallback-log"] && *fallbackLog == "",
+		Recursive: *recursive, Pattern: *pattern, SkipExisting: *skipExisting, DeleteSource: *deleteSource,
+		Shuffle: *shuffle, Seed: *seed,
+		Stdout: stdout, Stderr: stderr,
+	})
+	if !sum.ok() {
+		return 1
+	}
 	return 0
 }
 
@@ -343,7 +424,7 @@ func cmdVerify(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		fmt.Sprintf("校验 .slpk.zst 压缩包完整性，并在提供或自动检测到原始 JSON 时逐字节比对 xxHash (XXH3-128)（检测到 %d 个逻辑核心，自动默认 -threads=%d，上限 %d）", numCPU, autoT, maxT),
 	)
 	inPath := fs.String("in", "", "`路径` 待校验的 .slpk.zst 文件或目录（必填）")
-	origPath := fs.String("orig", "", "`路径` 用于逐字节比对的原始 JSON 文件或目录（可选；默认自动检测同目录同名 .json）")
+	origPath := fs.String("orig", "", "`路径` 用于逐字节比对的原始 JSON 或旧版 .json.zst 文件/目录（可选；默认自动检测同目录同名 .json/.json.zst）")
 	threads := fs.Int("threads", autoT, fmt.Sprintf("`数量` 总工作线程数（%d 个逻辑核心的一半，上限 %d）", numCPU, maxT))
 	jobs := fs.Int("jobs", 0, "`数量` 并发处理的文件数（0 表示按内存安全策略自动分配）")
 	check := fs.Bool("check", true, "强制要求每个 Zstd 帧头包含 XXH64 校验和标志")

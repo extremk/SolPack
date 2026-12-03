@@ -676,10 +676,10 @@ func BuildGlobalDict(arenas []*StripeArena, workers int) (*GlobalDict, [][]uint3
 		})
 	}
 
-	// 5. Acyclic layering: Layer 0 Base -> Layer 1 PDA1 (seeds in Base) -> Layer 2 ATA (owner/mint in Base+PDA1).
+	// 5. Acyclic layering: Layer 0 Base -> Layer 1 PDA1 (seeds strictly in Base) -> Layer 2 ATA (owner/mint in Base+PDA1).
 	layer := make([]uint8, totalPKs) // 0=base, 1=pda1, 2=ata
 	pda1Winner := make([]pda1Hit, 0, 16384)
-	pda1TargetSeen, isPDA1Seed := make([]bool, totalPKs), make([]bool, totalPKs)
+	pda1TargetSeen, isPDA1Seed, usedPDA1Seed := make([]bool, totalPKs), make([]bool, totalPKs), make([]bool, totalPKs)
 	for i, ok := range pda1Ok {
 		if ok {
 			isPDA1Seed[pda1Matched[i].seed] = true
@@ -689,6 +689,7 @@ func BuildGlobalDict(arenas []*StripeArena, workers int) (*GlobalDict, [][]uint3
 		if ok {
 			if h := pda1Matched[i]; !pda1TargetSeen[h.target] && !isPDA1Seed[h.target] {
 				pda1TargetSeen[h.target], layer[h.target] = true, 1
+				usedPDA1Seed[h.seed] = true
 				pda1Winner = append(pda1Winner, h)
 			}
 		}
@@ -696,7 +697,9 @@ func BuildGlobalDict(arenas []*StripeArena, workers int) (*GlobalDict, [][]uint3
 
 	ataWinner := make([]ataHit, 0, len(ataCandList)+len(implHits))
 	addATAHit := func(h ataHit) {
-		if layer[h.target] == 0 {
+		// Any key used as a PDA1 seed MUST remain in Layer 0 Base so its final GID
+		// is resolved before Layer 1 PDA1 encoding; never promote it to Layer 2 ATA.
+		if layer[h.target] == 0 && !usedPDA1Seed[h.target] {
 			layer[h.target] = 2
 			ataWinner = append(ataWinner, h)
 		}
@@ -797,6 +800,9 @@ func BuildGlobalDict(arenas []*StripeArena, workers int) (*GlobalDict, [][]uint3
 	}
 
 	tmpToFinal := make([]uint32, totalPKs)
+	for i := range tmpToFinal {
+		tmpToFinal[i] = InvalidGID
+	}
 	d.Pubkeys = make([][32]byte, totalPKs)
 	d.EncBasePKs = make([][32]byte, 0, lay.nHotB+lay.nWarmB+lay.nColdB)
 	for tr, off := range [3]int{0, lay.offWarmB(), lay.offColdB()} {
@@ -819,10 +825,18 @@ func BuildGlobalDict(arenas []*StripeArena, workers int) (*GlobalDict, [][]uint3
 		list := pda1ByTier[tr]
 		p1s := make([]pda1SortRow, len(list))
 		for i, h := range list {
-			p1s[i] = pda1SortRow{PDA1EncRow{SeedGID: tmpToFinal[h.seed], Rule: h.rule, Bump: h.bump}, h.target}
+			seedGID := tmpToFinal[h.seed]
+			if seedGID == InvalidGID || !lay.isBaseGID(seedGID) {
+				panic(fmt.Sprintf("solpack: PDA1 seed tmp=%d has non-base GID=%d (layer=%d)", h.seed, seedGID, layer[h.seed]))
+			}
+			p1s[i] = pda1SortRow{PDA1EncRow{SeedGID: seedGID, Rule: h.rule, Bump: h.bump}, h.target}
 		}
 		slices.SortFunc(p1s, func(a, b pda1SortRow) int {
-			return cmp.Or(cmp.Compare(a.row.Rule, b.row.Rule), cmp.Compare(a.row.SeedGID, b.row.SeedGID))
+			return cmp.Or(
+				cmp.Compare(a.row.Rule, b.row.Rule),
+				cmp.Compare(a.row.SeedGID, b.row.SeedGID),
+				cmp.Compare(a.row.Bump, b.row.Bump),
+			)
 		})
 		cur := uint32(off)
 		for _, x := range p1s {
@@ -842,7 +856,11 @@ func BuildGlobalDict(arenas []*StripeArena, workers int) (*GlobalDict, [][]uint3
 		list := ataByTier[tr]
 		as := make([]ataSortRow, len(list))
 		for i, h := range list {
-			as[i] = ataSortRow{ATAEncRow{MintGID: tmpToFinal[h.mint], OwnerGID: tmpToFinal[h.owner], ProgBit: h.progBit, Bump: h.bump}, h.target}
+			mintGID, ownerGID := tmpToFinal[h.mint], tmpToFinal[h.owner]
+			if mintGID == InvalidGID || ownerGID == InvalidGID || !lay.isBaseOrPDA1GID(mintGID) || !lay.isBaseOrPDA1GID(ownerGID) {
+				panic(fmt.Sprintf("solpack: ATA owner/mint tmp=(%d,%d) has unresolved GID=(%d,%d)", h.owner, h.mint, ownerGID, mintGID))
+			}
+			as[i] = ataSortRow{ATAEncRow{MintGID: mintGID, OwnerGID: ownerGID, ProgBit: h.progBit, Bump: h.bump}, h.target}
 		}
 		slices.SortFunc(as, func(a, b ataSortRow) int {
 			return cmp.Or(

@@ -267,13 +267,13 @@ func TestSyntheticEdgeCasesRoundtrip(t *testing.T) {
 		t.Fatalf("Compress->Decompress roundtrip mismatch")
 	}
 
-	// Verify InspectSections (SLPK v9)
+	// Verify InspectSections (SLPK v11)
 	ci, err := InspectSections(bin1)
 	if err != nil {
 		t.Fatalf("InspectSections: %v", err)
 	}
-	if ci.Version != FormatVersion || FormatVersion != 9 {
-		t.Fatalf("unexpected container version: got %d (FormatVersion=%d), want 9", ci.Version, FormatVersion)
+	if ci.Version != FormatVersion || FormatVersion != 11 {
+		t.Fatalf("unexpected container version: got %d (FormatVersion=%d), want 11", ci.Version, FormatVersion)
 	}
 	if ci.NumBlocks != 2 || ci.NumTxs != 2 || len(ci.Sections) != len(CanonicalSectionOrder) {
 		t.Fatalf("unexpected container info: %+v", ci)
@@ -812,5 +812,145 @@ func TestV8RandomizedKeyOrderAndV1TxConfig(t *testing.T) {
 	var badOut bytes.Buffer
 	if err := DecompressStreamToWriter(bytes.NewReader(bad), &badOut, Options{Workers: 2}); err == nil {
 		t.Fatalf("expected DecompressStreamToWriter to reject 1-bit checksum corruption")
+	}
+}
+
+func TestHybridU64I64EdgePowersOf10(t *testing.T) {
+	uVals := []uint64{
+		0, 1, 10, 1000, 1_000_000, 1_000_000_000,
+		1_000_000_000_000_000_000,
+		10_000_000_000_000_000_000, // 10^19 (k=19, L=1)
+		18_000_000_000_000_000_000,
+		math.MaxUint64,
+		math.MaxUint64 - 1,
+	}
+	meta, pay := EncodeHybridU64(uVals)
+	gotU, err := DecodeHybridU64(meta, pay)
+	if err != nil {
+		t.Fatalf("DecodeHybridU64 failed: %v", err)
+	}
+	if len(gotU) != len(uVals) {
+		t.Fatalf("DecodeHybridU64 len=%d want %d", len(gotU), len(uVals))
+	}
+	for i := range uVals {
+		if gotU[i] != uVals[i] {
+			t.Fatalf("DecodeHybridU64[%d] = %d, want %d", i, gotU[i], uVals[i])
+		}
+	}
+
+	iVals := []int64{
+		0, 1, -1, 6960, -6960, 1_000_000_000_000_000_000, -1_000_000_000_000_000_000,
+		math.MaxInt64, math.MinInt64, math.MinInt64 + 1,
+	}
+	for _, useRent := range []bool{false, true} {
+		im, ip := EncodeHybridI64(iVals, useRent)
+		gotI, err := DecodeHybridI64(im, ip)
+		if err != nil {
+			t.Fatalf("DecodeHybridI64(useRent=%v) failed: %v", useRent, err)
+		}
+		if len(gotI) != len(iVals) {
+			t.Fatalf("DecodeHybridI64(useRent=%v) len=%d want %d", useRent, len(gotI), len(iVals))
+		}
+		for i := range iVals {
+			if gotI[i] != iVals[i] {
+				t.Fatalf("DecodeHybridI64(useRent=%v)[%d] = %d, want %d", useRent, i, gotI[i], iVals[i])
+			}
+		}
+	}
+}
+
+func TestNumRewardPartitionsNativeZeroFallback(t *testing.T) {
+	bh0 := EncodeBase58String(bytes.Repeat([]byte{0x41}, 32))
+	bh1 := EncodeBase58String(bytes.Repeat([]byte{0x42}, 32))
+	bh2 := EncodeBase58String(bytes.Repeat([]byte{0x43}, 32))
+	bh3 := EncodeBase58String(bytes.Repeat([]byte{0x44}, 32))
+	bh4 := EncodeBase58String(bytes.Repeat([]byte{0x45}, 32))
+
+	// Exercise numRewardPartitions at beginning (pos=0), middle (pos=3), near-end (pos=6, real mainnet), and end (pos=7).
+	raw := []byte("[" +
+		fmt.Sprintf(`{"numRewardPartitions":298,"blockHeight":412220870,"blockNumber":434160000,"blockTime":1784576644,"blockhash":"%s","parentSlot":434159999,"previousBlockhash":"%s","transactions":[]}`, bh1, bh0) + "," +
+		fmt.Sprintf(`{"blockHeight":412220871,"blockNumber":434160001,"previousBlockhash":"%s","numRewardPartitions":0,"blockhash":"%s","parentSlot":434160000,"transactions":[],"blockTime":1784576645}`, bh1, bh2) + "," +
+		fmt.Sprintf(`{"blockHeight":412220872,"blockNumber":434160002,"previousBlockhash":"%s","blockhash":"%s","parentSlot":434160001,"transactions":[],"numRewardPartitions":4096,"blockTime":1784576646}`, bh2, bh3) + "," +
+		fmt.Sprintf(`{"blockHeight":412220873,"blockNumber":434160003,"blockTime":1784576647,"blockhash":"%s","parentSlot":434160002,"previousBlockhash":"%s","transactions":[],"numRewardPartitions":18446744073709551615}`, bh4, bh3) +
+		"]")
+
+	bin, err := Encode(raw, Options{Workers: 4})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	ci, err := InspectSections(bin)
+	if err != nil {
+		t.Fatalf("InspectSections: %v", err)
+	}
+	for _, s := range ci.Sections {
+		if s.ID == SecFraming {
+			_, rFB, err := DecodeFramingAndFallbacks(s.Data)
+			if err != nil {
+				t.Fatalf("DecodeFramingAndFallbacks: %v", err)
+			}
+			if rFB.Remaining() != 0 {
+				t.Fatalf("expected 0 fallback bytes for numRewardPartitions blocks, got %d B", rFB.Remaining())
+			}
+		}
+	}
+	got, err := Decode(bin, Options{Workers: 4})
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("roundtrip mismatch:\ngot:  %s\nwant: %s", string(got), string(raw))
+	}
+}
+
+func TestPDA1SeedAlsoValidATAAcyclicLayering(t *testing.T) {
+	// Reproduce mainnet bug where a pubkey S is BOTH:
+	//  (a) a valid ATA of (owner, WSOL, TokenProgram), AND
+	//  (b) used as the seed of a PumpFun bonding-curve PDA1 (rule=6) in the same archive.
+	// Layering MUST keep S in Layer 0 Base (never Layer 2 ATA) so Layer 1 PDA1 resolves S's true GID.
+	ownerPK := [32]byte{}
+	for i := range ownerPK {
+		ownerPK[i] = byte(0x31 + i)
+	}
+	ataPK := deriveATABump(ownerPK, PKWSOLMint, 0, 255)
+	pdaFromATA := derivePDA1Bump(6, ataPK, 255) // PumpFunBondingCurve(ataPK, bump=255)
+
+	sig1 := EncodeBase58String(bytes.Repeat([]byte{0x55}, 64))
+	bh0 := EncodeBase58String(bytes.Repeat([]byte{0x61}, 32))
+	bh1 := EncodeBase58String(bytes.Repeat([]byte{0x62}, 32))
+	ownerStr := EncodeBase58String(ownerPK[:])
+	ataStr := EncodeBase58String(ataPK[:])
+	pdaStr := EncodeBase58String(pdaFromATA[:])
+	pumpFunProg := "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+
+	tx := fmt.Sprintf(
+		`{"meta":{"computeUnitsConsumed":500,"costUnits":1840,"err":null,"fee":5000,"innerInstructions":[],"postBalances":[995000,1000000,1000000,1,1,1],"postTokenBalances":[],"preBalances":[1000000,1000000,1000000,1,1,1],"preTokenBalances":[],"rewards":null,"status":{"Ok":null}},"transaction":{"message":{"accountKeys":[`+
+			`{"pubkey":"%s","signer":true,"source":"transaction","writable":true},`+
+			`{"pubkey":"%s","signer":false,"source":"transaction","writable":true},`+
+			`{"pubkey":"%s","signer":false,"source":"transaction","writable":true},`+
+			`{"pubkey":"%s","signer":false,"source":"transaction","writable":false},`+
+			`{"pubkey":"%s","signer":false,"source":"transaction","writable":false},`+
+			`{"pubkey":"%s","signer":false,"source":"transaction","writable":false}`+
+			`],"instructions":[`+
+			`{"parsed":{"info":{"destination":"%s","lamports":1,"source":"%s"},"type":"transfer"},"program":"system","programId":"%s","stackHeight":1}`+
+			`],"recentBlockhash":"%s"},"signatures":["%s"]},"version":"legacy"}`,
+		ownerStr, ataStr, pdaStr, pumpFunProg, StrWSOLMint, StrTokenProgram,
+		pdaStr, ownerStr, StrSystemProgram,
+		bh0, sig1,
+	)
+	raw := []byte(fmt.Sprintf(
+		`[{"blockHeight":100,"blockNumber":200,"blockTime":1700000000,"blockhash":"%s","parentSlot":199,"previousBlockhash":"%s","transactions":[%s]}]`,
+		bh1, bh0, tx,
+	))
+
+	bin, err := Encode(raw, Options{Workers: 4})
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	got, err := Decode(bin, Options{Workers: 4})
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if !bytes.Equal(got, raw) {
+		t.Fatalf("ATA-as-PDA1-seed roundtrip mismatch:\ngot:  %s\nwant: %s", string(got), string(raw))
 	}
 }

@@ -3,10 +3,13 @@ package main
 import (
 	"bufio"
 	"context"
+	crand "crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +26,7 @@ import (
 
 const (
 	slpkZstExt             = ".slpk.zst"
+	jsonZstExt             = ".json.zst"
 	parallelDecompMaxBytes = 256 << 20 // use fast parallel frame decompression up to 256 MiB compressed
 )
 
@@ -155,22 +159,25 @@ type verifyConfig struct {
 func (c verifyConfig) requireChecksum() bool { return !c.DisableCheck }
 
 type batchSummary struct {
-	TotalFiles           int
-	Succeeded            int
-	Verified             int
-	Skipped              int
-	Failed               int
-	Cancelled            int
-	TotalRawBytes        int64
-	TotalSLPKBytes       int64
-	TotalCompressedBytes int64
-	TotalFallbackBytes   int64
-	FilesWithFallback    int
+	TotalFiles               int
+	Succeeded                int
+	Verified                 int
+	Skipped                  int
+	Failed                   int
+	Cancelled                int
+	TotalSourceBytes         int64
+	TotalRawBytes            int64
+	TotalSLPKBytes           int64
+	TotalCompressedBytes     int64
+	TotalFallbackBytes       int64
+	FilesWithFallback        int
 	ErrorLogPath         string
 	FailedListPath       string
 	FailedDir            string
+	FallbackLogPath      string
 	ErrorCount           int64
 	FailedFileCount      int64
+	FallbackLogCount     int64
 	ReproArtifacts       int
 	Duration             time.Duration
 }
@@ -214,6 +221,46 @@ func resolveTrackingPaths(
 	return resolvedErrLog, resolvedFailedList, resolvedFailedDir
 }
 
+func resolveFallbackLogPath(fbLogPath string, disableFBLog bool, resolvedErrLog, fallbackDir string) string {
+	if disableFBLog {
+		return ""
+	}
+	if fbLogPath != "" {
+		return fbLogPath
+	}
+	baseDir := fallbackDir
+	if resolvedErrLog != "" {
+		baseDir = filepath.Dir(resolvedErrLog)
+	}
+	if baseDir == "" {
+		return defaultFallbackLogName
+	}
+	return filepath.Join(baseDir, defaultFallbackLogName)
+}
+
+// shuffleTasks randomly permutes tasks in place using PCG seeded from seed
+// (or a fresh cryptographic random seed when seed == 0), returning the seed used.
+func shuffleTasks(tasks []fileTask, seed int64) int64 {
+	if seed == 0 {
+		var b [8]byte
+		if _, err := crand.Read(b[:]); err == nil {
+			seed = int64(binary.LittleEndian.Uint64(b[:]))
+		}
+		if seed == 0 {
+			seed = time.Now().UnixNano()
+		}
+	}
+	if len(tasks) <= 1 {
+		return seed
+	}
+	u := uint64(seed)
+	rng := rand.New(rand.NewPCG(u, u^0x9e3779b97f4a7c15))
+	rng.Shuffle(len(tasks), func(i, j int) {
+		tasks[i], tasks[j] = tasks[j], tasks[i]
+	})
+	return seed
+}
+
 func shortHash(h string, n int) string {
 	if len(h) <= n {
 		return h
@@ -236,6 +283,16 @@ func jsonToSlpkZstName(name string) string {
 	return name + slpkZstExt
 }
 
+func oldArchiveToSlpkZstName(name string) string {
+	lower := strings.ToLower(name)
+	for _, ext := range [...]string{jsonZstExt, ".json", ".zst"} {
+		if strings.HasSuffix(lower, ext) {
+			return name[:len(name)-len(ext)] + slpkZstExt
+		}
+	}
+	return name + slpkZstExt
+}
+
 func slpkZstToJSONName(name string) string {
 	lower := strings.ToLower(name)
 	for _, ext := range [...]string{slpkZstExt, ".zst", ".slpk"} {
@@ -244,6 +301,16 @@ func slpkZstToJSONName(name string) string {
 		}
 	}
 	return name + ".json"
+}
+
+func slpkZstToJSONZstName(name string) string {
+	lower := strings.ToLower(name)
+	for _, ext := range [...]string{slpkZstExt, ".zst", ".slpk"} {
+		if strings.HasSuffix(lower, ext) {
+			return name[:len(name)-len(ext)] + jsonZstExt
+		}
+	}
+	return name + jsonZstExt
 }
 
 func matchPattern(pattern, name string) (bool, error) {
@@ -365,21 +432,35 @@ func resolveVerifyTasks(cfg verifyConfig) (tasks []fileTask, logDir string, err 
 	if err != nil {
 		return nil, "", err
 	}
-	findSidecarJSON := func(zstFile string) string {
-		cand := filepath.Join(filepath.Dir(zstFile), slpkZstToJSONName(filepath.Base(zstFile)))
-		if ost, serr := os.Stat(cand); serr == nil && !ost.IsDir() {
-			return cand
+	findSidecarOrig := func(zstFile string) string {
+		dir, base := filepath.Dir(zstFile), filepath.Base(zstFile)
+		for _, mapFn := range [...]func(string) string{slpkZstToJSONName, slpkZstToJSONZstName} {
+			cand := filepath.Join(dir, mapFn(base))
+			if ost, serr := os.Stat(cand); serr == nil && !ost.IsDir() {
+				return cand
+			}
 		}
 		return ""
+	}
+	resolveOrigInDir := func(origRoot, rel string) string {
+		candJSON := joinMappedRel(origRoot, rel, slpkZstToJSONName)
+		if ost, serr := os.Stat(candJSON); serr == nil && !ost.IsDir() {
+			return candJSON
+		}
+		candZst := joinMappedRel(origRoot, rel, slpkZstToJSONZstName)
+		if ost, serr := os.Stat(candZst); serr == nil && !ost.IsDir() {
+			return candZst
+		}
+		return candJSON
 	}
 	if !st.IsDir() {
 		origPath := cfg.OrigPath
 		if origPath != "" {
 			if ost, serr := os.Stat(origPath); serr == nil && ost.IsDir() {
-				origPath = filepath.Join(origPath, slpkZstToJSONName(filepath.Base(cfg.InPath)))
+				origPath = resolveOrigInDir(origPath, filepath.Base(cfg.InPath))
 			}
 		} else {
-			origPath = findSidecarJSON(cfg.InPath)
+			origPath = findSidecarOrig(cfg.InPath)
 		}
 		return []fileTask{{InPath: cfg.InPath, OrigPath: origPath, RelPath: filepath.Base(cfg.InPath)}}, filepath.Dir(cfg.InPath), nil
 	}
@@ -400,9 +481,9 @@ func resolveVerifyTasks(cfg verifyConfig) (tasks []fileTask, logDir string, err 
 		inFile := filepath.Join(cfg.InPath, rel)
 		origFile := ""
 		if cfg.OrigPath != "" {
-			origFile = joinMappedRel(cfg.OrigPath, rel, slpkZstToJSONName)
+			origFile = resolveOrigInDir(cfg.OrigPath, rel)
 		} else {
-			origFile = findSidecarJSON(inFile)
+			origFile = findSidecarOrig(inFile)
 		}
 		tasks = append(tasks, fileTask{InPath: inFile, OrigPath: origFile, RelPath: rel})
 	}
