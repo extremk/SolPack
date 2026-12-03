@@ -91,7 +91,7 @@ import (
 const (
 	TargetLevel        = 15
 	TargetStrategy     = StrategyLazy
-	DefaultWindowLog   = 27 // 128 MiB (--long=27, matches ZSTD_WINDOWLOG_LIMIT_DEFAULT)
+	DefaultWindowLog   = 23 // 8 MiB (--long=23)
 	MinWindowLog       = 10
 	MaxWindowLog       = 31
 	MaxDecodeWindowLog = 31 // allow decoding up to 2 GiB windows via custom DCtx

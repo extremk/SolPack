@@ -425,7 +425,7 @@ func verifyCompressedFile(zstPath, origPath, origHash string, origSize int64, wo
 	// DataDog/zstd.NewReader for window <= 128 MiB, or StreamReader (windowLogMax=31) for > 128 MiB.
 	parSum := hashBytesXXH3(bin)
 	tDD := time.Now()
-	const ddMaxWindow = uint64(1) << zstdwrap.DefaultWindowLog
+	const ddMaxWindow = uint64(1) << 27 // DataDog/zstd.NewReader default 128 MiB limit
 	var crossR io.ReadCloser
 	crossName := "DataDog/zstd NewReader"
 	if res.MaxWindowSize <= ddMaxWindow {

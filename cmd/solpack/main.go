@@ -63,7 +63,7 @@ func usage(w io.Writer) {
     -jobs N             并发处理的文件数（默认 0 = 按内存安全策略自动分配）
     -recursive          递归检查子目录（默认 true；传 -recursive=false 仅扫描顶层目录）
     -skip-existing      跳过已存在的输出文件（默认 true；传 -skip-existing=false 强制覆盖）
-    -long W             Zstd 长距离匹配窗口 windowLog（默认 %d = 128 MiB；0 表示禁用；有效范围 10..31）
+    -long W             Zstd 长距离匹配窗口 windowLog（默认 %d = 8 MiB；0 表示禁用；有效范围 10..31）
     -check              写入/校验 Zstd XXH64 帧完整性校验和（默认 true）
     -verify             压缩/转换后自动解压并逐字节比对 xxHash (XXH3-128)（默认 true）
     -delete-source      验证通过并原子落盘后删除源文件（默认 false）
@@ -231,9 +231,9 @@ func cmdVersion(args []string, stdout, stderr io.Writer) int {
 	}
 	vStr, vNum := zstdwrap.Version()
 	numCPU := runtime.NumCPU()
-	fmt.Fprintf(stdout, "solpack v%d | libzstd %s (%d) | stream zstd level=%d strategy=%s long=%d (128 MiB) check=true | xxHash: %s | cpu=%d logical (default threads=%d)\n",
+	fmt.Fprintf(stdout, "solpack v%d | libzstd %s (%d) | stream zstd level=%d strategy=%s long=%d (%s) check=true | xxHash: %s | cpu=%d logical (default threads=%d)\n",
 		solpack.FormatVersion, vStr, vNum, zstdwrap.TargetLevel, zstdwrap.TargetStrategy,
-		zstdwrap.DefaultWindowLog, xxhashLabel(), numCPU, defaultThreadsForCPU(numCPU))
+		zstdwrap.DefaultWindowLog, formatWindowSize(uint64(1)<<zstdwrap.DefaultWindowLog), xxhashLabel(), numCPU, defaultThreadsForCPU(numCPU))
 	return 0
 }
 
@@ -252,7 +252,7 @@ func cmdConvert(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	threads := fs.Int("threads", autoT, fmt.Sprintf("`数量` 总工作线程数（%d 个逻辑核心的一半，上限 %d）", numCPU, maxT))
 	workersAlias := fs.Int("workers", 0, "`数量` -threads 的旧版别名（已废弃）")
 	jobs := fs.Int("jobs", 0, "`数量` 并发处理的文件数（0 表示按内存安全策略自动分配）")
-	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（27 = 128 MiB；0 表示禁用；有效范围 10..31）")
+	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（23 = 8 MiB；0 表示禁用；有效范围 10..31）")
 	check := fs.Bool("check", true, "写入并校验 Zstd XXH64 帧完整性校验和 (--check)")
 	verify := fs.Bool("verify", true, "转换后自动解压 .slpk.zst 并与原始 JSON 逐字节比对 xxHash (XXH3-128)")
 	errorLog := fs.String("error-log", "", "`路径` JSONL 错误日志路径（默认 <输出目录>/solpack_errors.jsonl）")
@@ -317,7 +317,7 @@ func cmdCompress(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	threads := fs.Int("threads", autoT, fmt.Sprintf("`数量` 总工作线程数（%d 个逻辑核心的一半，上限 %d）", numCPU, maxT))
 	workersAlias := fs.Int("workers", 0, "`数量` -threads 的旧版别名（已废弃）")
 	jobs := fs.Int("jobs", 0, "`数量` 并发处理的文件数（0 表示按内存安全策略自动分配）")
-	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（27 = 128 MiB；0 表示禁用；有效范围 10..31）")
+	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（23 = 8 MiB；0 表示禁用；有效范围 10..31）")
 	check := fs.Bool("check", true, "写入 Zstd XXH64 帧完整性校验和 (--check)")
 	verify := fs.Bool("verify", true, "压缩后自动解压并逐字节比对 xxHash (XXH3-128)")
 	errorLog := fs.String("error-log", "", "`路径` JSONL 错误日志路径（默认 <输出目录>/solpack_errors.jsonl）")
@@ -489,7 +489,7 @@ func cmdBench(args []string, stdout, stderr io.Writer) int {
 	)
 	filePath := fs.String("file", "", "`路径` 输入原始 JSON 文件路径（必填）")
 	workers := fs.Int("workers", autoW, fmt.Sprintf("`数量` 并行工作协程数（上限 %d）", solpack.MaxWorkers))
-	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（27 = 128 MiB；0 表示禁用；有效范围 10..31）")
+	longLog := fs.Int("long", zstdwrap.DefaultWindowLog, "`窗口` Zstd 长距离匹配窗口 windowLog（23 = 8 MiB；0 表示禁用；有效范围 10..31）")
 	check := fs.Bool("check", true, "写入 Zstd XXH64 帧完整性校验和 (--check)")
 	showSections := fs.Bool("sections", true, "输出各分区的 zstd-L15-lazy 诊断压缩率明细")
 	if err := fs.Parse(args); err != nil {
@@ -616,7 +616,7 @@ func cmdBench(args []string, stdout, stderr io.Writer) int {
 	}
 	printMode(fmt.Sprintf("CANONICAL RFC8878 Vanilla (%df, W=%d)", mfFrames, w), len(zstMF), compMFDur)
 	printMode(fmt.Sprintf("Streaming CanonMF ToWriter (%df, W=%d)", streamFrames, w), len(zstStream), compStreamDur)
-	printMode("Single-Frame L15 lazy (ST, long=27)", len(zstST), compSTDur)
+	printMode("Single-Frame L15 lazy (ST, long=23)", len(zstST), compSTDur)
 	fmt.Fprintf(stdout, "    Decompress + DecodeToWriter         : parZstd=%v (ddStream=%v) | decode=%v (%.1f MiB/s raw) | total_dec=%v\n",
 		decompParDur.Round(time.Millisecond), decompDDDur.Round(time.Millisecond),
 		decDur.Round(time.Millisecond), mib(rawLen)/decDur.Seconds(), (decompParDur + decDur).Round(time.Millisecond))

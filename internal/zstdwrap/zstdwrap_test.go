@@ -480,8 +480,8 @@ func TestFrameConfigAndWorkerBudget(t *testing.T) {
 		{2 << 20, 21, false},
 		{4 << 20, 22, false},
 		{8 << 20, 23, false},
-		{(8 << 20) + 1, 24, true},
-		{16 << 20, 24, true},
+		{(8 << 20) + 1, DefaultWindowLog, true},
+		{16 << 20, DefaultWindowLog, true},
 		{256 << 20, DefaultWindowLog, true},
 	}
 	for _, tc := range cases {

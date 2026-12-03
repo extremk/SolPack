@@ -989,15 +989,15 @@ func TestStreamingDefaultsLong27CheckAndFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Default CLI invocation: auto half-CPU threads, -long=27 (128 MiB), -check=true, CanonMF streaming.
+	// 1. Default CLI invocation: auto half-CPU threads, -long=23 (8 MiB), -check=true, CanonMF streaming.
 	outDefault := filepath.Join(tmp, "default.slpk.zst")
 	var stdout, stderr bytes.Buffer
 	code := runCLI(context.Background(), []string{"-in", inPath, "-out", outDefault}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("default compress failed (code=%d)\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "long=27 (128 MiB)") || !strings.Contains(stdout.String(), "check=true") {
-		t.Errorf("expected long=27 (128 MiB) and check=true in startup banner:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "long=23 (8 MiB)") || !strings.Contains(stdout.String(), "check=true") {
+		t.Errorf("expected long=23 (8 MiB) and check=true in startup banner:\n%s", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), fmt.Sprintf("auto=%d", defaultThreads())) {
 		t.Errorf("expected auto=%d in startup banner:\n%s", defaultThreads(), stdout.String())
@@ -1516,7 +1516,7 @@ func TestChineseHelpOutput(t *testing.T) {
 		"常用选项:",
 		"-recursive=true",
 		"-skip-existing=true",
-		"-long 27",
+		"-long 23",
 		"-check=true",
 		"-verify=true",
 		"-xxhash=false",
@@ -1562,7 +1562,7 @@ func TestChineseHelpOutput(t *testing.T) {
 				"（默认 true）",
 				"-skip-existing",
 				"-long",
-				"（默认 27）",
+				"（默认 23）",
 				"-check",
 				"-verify",
 			},
@@ -1617,7 +1617,7 @@ func TestChineseHelpOutput(t *testing.T) {
 				"用法: solpack bench",
 				"选项:",
 				"-long",
-				"（默认 27）",
+				"（默认 23）",
 				"-check",
 				"（默认 true）",
 			},
