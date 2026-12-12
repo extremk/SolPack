@@ -10,7 +10,7 @@ import (
 )
 
 // =============================================================================
-// SLPK v9 ENCODE
+// SLPK v11 ENCODE
 // =============================================================================
 
 type countingReader struct {
@@ -24,7 +24,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Encode encodes raw Solana jsonParsed JSON bytes into the lossless SLPK v8 binary format.
+// Encode encodes raw Solana jsonParsed JSON bytes into the lossless SLPK v11 binary format.
 // Parallelized across up to 32 goroutines; 100% bit-deterministic regardless of opts.Workers.
 func Encode(rawJSON []byte, opts Options) ([]byte, error) {
 	workers := resolveWorkers(opts.Workers)
@@ -38,7 +38,7 @@ func Encode(rawJSON []byte, opts Options) ([]byte, error) {
 }
 
 // EncodeReader streams raw Solana jsonParsed JSON from r into parallel Flat-POD parsers
-// without loading the full raw JSON into RAM, producing byte-identical SLPK v8 output to Encode.
+// without loading the full raw JSON into RAM, producing byte-identical SLPK v11 output to Encode.
 func EncodeReader(r io.Reader, opts Options) ([]byte, error) {
 	workers := resolveWorkers(opts.Workers)
 	if f, ok := r.(*os.File); ok {
@@ -159,7 +159,7 @@ func encodeArenas(arenas []*StripeArena, framing Framing, origJSONSize uint64, w
 	l2g = nil
 	d = nil
 
-	// Stage 4: Assemble compact SLPK v8 binary container
+	// Stage 4: Assemble compact SLPK v11 binary container
 	hdrW := NewByteWriter(96)
 	hdrW.WriteBytesRaw([]byte(MagicHeader))
 	hdrW.WriteUint16LE(FormatVersion)
@@ -191,10 +191,10 @@ func encodeArenas(arenas []*StripeArena, framing Framing, origJSONSize uint64, w
 }
 
 // =============================================================================
-// SLPK v8 INSPECT & DECODE
+// SLPK v11 INSPECT & DECODE
 // =============================================================================
 
-// InspectSections parses an SLPK v8 binary container header and returns zero-copy section slices.
+// InspectSections parses an SLPK v11 binary container header and returns zero-copy section slices.
 func InspectSections(bin []byte) (*ContainerInfo, error) {
 	if len(bin) < 11 {
 		return nil, ErrTruncated
@@ -276,7 +276,7 @@ func InspectSections(bin []byte) (*ContainerInfo, error) {
 	}, nil
 }
 
-// Decode decodes an SLPK v8 binary container back into exact byte-for-byte original JSON.
+// Decode decodes an SLPK v11 binary container back into exact byte-for-byte original JSON.
 func Decode(bin []byte, opts Options) ([]byte, error) {
 	ci, err := InspectSections(bin)
 	if err != nil {
@@ -284,7 +284,7 @@ func Decode(bin []byte, opts Options) ([]byte, error) {
 	}
 	origSize := ci.OrigJSONSize
 	workers := resolveWorkers(opts.Workers)
-	arch, framing, err := decodeV8Archive(ci, workers)
+	arch, framing, err := decodeArchive(ci, workers)
 	ci = nil
 	if err != nil {
 		return nil, err
@@ -292,7 +292,7 @@ func Decode(bin []byte, opts Options) ([]byte, error) {
 	return renderArchiveWorkStealingWithSize(arch, framing, origSize, workers), nil
 }
 
-// DecodeToWriter decodes an SLPK v8 binary container and streams exact byte-for-byte JSON
+// DecodeToWriter decodes an SLPK v11 binary container and streams exact byte-for-byte JSON
 // directly to w via a sliding-window work-stealing render ring without allocating a contiguous output buffer.
 func DecodeToWriter(bin []byte, w io.Writer, opts Options) error {
 	ci, err := InspectSections(bin)
@@ -301,7 +301,7 @@ func DecodeToWriter(bin []byte, w io.Writer, opts Options) error {
 	}
 	origSize := ci.OrigJSONSize
 	workers := resolveWorkers(opts.Workers)
-	arch, framing, err := decodeV8Archive(ci, workers)
+	arch, framing, err := decodeArchive(ci, workers)
 	ci = nil
 	if err != nil {
 		return err
@@ -309,7 +309,7 @@ func DecodeToWriter(bin []byte, w io.Writer, opts Options) error {
 	return renderArchiveToWriterWithSize(w, arch, framing, origSize, workers)
 }
 
-func decodeV8Archive(ci *ContainerInfo, workers int) (*DecodedArchive, Framing, error) {
+func decodeArchive(ci *ContainerInfo, workers int) (*DecodedArchive, Framing, error) {
 	var secData [maxSectionID][]byte
 	for _, s := range ci.Sections {
 		if int(s.ID) < len(secData) {
@@ -540,10 +540,10 @@ func decodeV8Archive(ci *ContainerInfo, workers int) (*DecodedArchive, Framing, 
 }
 
 // =============================================================================
-// SLPK v8 VANILLA RFC 8878 MULTI-FRAME ZSTD L15 LAZY COMPRESSION
+// SLPK v11 VANILLA RFC 8878 MULTI-FRAME ZSTD L15 LAZY COMPRESSION
 // =============================================================================
 
-// BuildSLPKFrames partitions an SLPK v8 binary into contiguous zero-copy byte spans
+// BuildSLPKFrames partitions an SLPK v11 binary into contiguous zero-copy byte spans
 // along section boundaries (2-4 MiB target, strictly <= 4 MiB RFC 8878 windowLog=22).
 // Pure vanilla ZSTD_compress2 (0 custom Raw_Block frames) -> 100% DataDog/zstd.NewReader safe,
 // 100% W=1 == W=32 deterministic, and smaller + faster than custom Raw_Block framing.
@@ -629,8 +629,8 @@ func BuildSLPKFrames(bin []byte) ([][]byte, error) {
 	return frames, nil
 }
 
-// CompressSLPK compresses an SLPK v8 binary into a 100% compliant concatenated RFC 8878
-// strict vanilla zstd L15 lazy stream (--long=27, --check XXH64, LPT parallel <= 32T,
+// CompressSLPK compresses an SLPK v11 binary into a 100% compliant concatenated RFC 8878
+// strict vanilla zstd L15 lazy stream (--long=23, --check XXH64, LPT parallel <= 32T,
 // W=32 == W=1 deterministic).
 func CompressSLPK(bin []byte, workers int) ([]byte, error) {
 	frames, err := BuildSLPKFrames(bin)
@@ -641,7 +641,7 @@ func CompressSLPK(bin []byte, workers int) ([]byte, error) {
 }
 
 // DefaultStreamZstdConfig returns the recommended streaming zstd configuration
-// (L15 lazy, XXH64 checksum enabled by default, --long=27 by default).
+// (L15 lazy, XXH64 checksum enabled by default, --long=23 by default).
 // CompressSLPKToWriter uses cfg.NbWorkers as the CanonMF frame pool concurrency
 // budget (bounded internally by zstdwrap's memory cap), while CompressSLPKStream
 // caps libzstd ZSTDMT workers at 8 for single-stream io.Reader inputs.
@@ -663,7 +663,7 @@ func DefaultStreamZstdConfig(workers int, longWindowLog int, checksum bool) zstd
 	return cfg
 }
 
-// CompressSLPKToWriter partitions an SLPK v9 binary into canonical section-aligned
+// CompressSLPKToWriter partitions an SLPK v11 binary into canonical section-aligned
 // RFC 8878 frames via BuildSLPKFrames and streams them in order into w via
 // zstdwrap.CompressFramesToWriter using a memory-bounded parallel worker pool.
 // Output is 100% bit-identical to CompressSLPK under default settings.
@@ -690,7 +690,7 @@ func CompressSLPKToWriter(w io.Writer, bin []byte, cfg zstdwrap.Config) (int64, 
 	return zstdwrap.CompressFramesToWriter(w, frames, cfg, workers)
 }
 
-// CompressSLPKStream streams an SLPK v9 byte stream from r directly into w via
+// CompressSLPKStream streams an SLPK v11 byte stream from r directly into w via
 // ZSTD_compressStream2. If cfg is zero-valued, zstdwrap.DefaultLazy15Config() is used.
 func CompressSLPKStream(w io.Writer, r io.Reader, cfg zstdwrap.Config) (int64, error) {
 	if cfg == (zstdwrap.Config{}) {
@@ -711,7 +711,7 @@ func CompressSLPKStream(w io.Writer, r io.Reader, cfg zstdwrap.Config) (int64, e
 	return zstdwrap.CompressStream(w, r, cfg)
 }
 
-// Compress encodes rawJSON into SLPK v8 and compresses it via zstd L15 lazy.
+// Compress encodes rawJSON into SLPK v11 and compresses it via zstd L15 lazy.
 func Compress(rawJSON []byte, opts Options, cfg zstdwrap.Config) ([]byte, error) {
 	bin, err := Encode(rawJSON, opts)
 	if err != nil {
@@ -723,7 +723,7 @@ func Compress(rawJSON []byte, opts Options, cfg zstdwrap.Config) ([]byte, error)
 	return zstdwrap.CompressWithConfig(nil, bin, cfg)
 }
 
-// Decompress decompresses a single-frame or multi-frame RFC 8878 zstd SLPK v8 stream
+// Decompress decompresses a single-frame or multi-frame RFC 8878 zstd SLPK v11 stream
 // and decodes it back to exact raw JSON.
 func Decompress(compressed []byte, opts Options) ([]byte, error) {
 	bin, err := zstdwrap.DecompressConcatParallel(nil, compressed, resolveWorkers(opts.Workers))
@@ -733,7 +733,7 @@ func Decompress(compressed []byte, opts Options) ([]byte, error) {
 	return Decode(bin, opts)
 }
 
-// DecompressStreamToWriter decompresses a zstd SLPK v8 stream from r via
+// DecompressStreamToWriter decompresses a zstd SLPK v11 stream from r via
 // ZSTD_decompressStream (with windowLogMax=31 and automatic XXH64 checksum
 // validation) and streams exact byte-for-byte JSON to w.
 func DecompressStreamToWriter(r io.Reader, w io.Writer, opts Options) error {

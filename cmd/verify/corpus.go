@@ -105,7 +105,7 @@ func synthOffCurve32(tag string) [32]byte {
 }
 
 // synthFindATA returns canonical ATA (highest off-curve bump) and a secondary non-canonical
-// off-curve bump ATA (exercising PubkeyDictV5 bump-exception table).
+// off-curve bump ATA (exercising PubkeyDict bump-exception handling).
 func synthFindATA(owner, mint, tokenProg [32]byte) (canon [32]byte, alt [32]byte) {
 	ataProg := synthDecodeBase5832(pkAssocToken)
 	foundCanon := false
@@ -566,7 +566,7 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blk := fmt.Sprintf(`{"blockHeight":600,"blockNumber":960000,"blockTime":1760003000,"blockhash":"%s","parentSlot":959999,"previousBlockhash":"%s","transactions":[%s]}`,
 			bh1, bh0, tx)
 		cases = append(cases, AdversarialCase{
-			Name:        "v3_raw_data_empty_1byte_empty_accounts_and_progIdx_ge_64",
+			Name:        "raw_data_empty_1byte_empty_accounts_and_progIdx_ge_64",
 			Description: "Empty raw data \"\", 1-byte raw data (0x00 and 0x01), empty accounts[], and 70 accountKeys with progIdx=64 & 68 (both top & inner)",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
@@ -711,7 +711,7 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blk := fmt.Sprintf(`{"blockHeight":610,"blockNumber":%d,"blockTime":%d,"blockhash":"%s","parentSlot":%d,"previousBlockhash":"%s","transactions":[%s]}`,
 			blkSlot, blkTime, bh1, blkSlot-1, bh0, strings.Join(txs, ","))
 		cases = append(cases, AdversarialCase{
-			Name:        "v3_anchor_emit_cpi_embedded_pks_smartfields_u64_wrap_and_5I",
+			Name:        "anchor_emit_cpi_embedded_pks_smartfields_u64_wrap_and_5I",
 			Description: "24 identical-length Anchor emit_cpi! events with txAK/globalDict/embDict/raw32/zero32 embedded PKs, MaxUint64 & wrapping c[a]+-c[b] SmartFields, and 5I accounts[]",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
@@ -794,13 +794,13 @@ func BuildAdversarialCorpus() []AdversarialCase {
 			prev = bhs[b]
 		}
 		cases = append(cases, AdversarialCase{
-			Name:        "v3_phase2b_isParsed_exceptions_computeBudget_fee_and_rbhAge_259",
+			Name:        "isParsed_exceptions_computeBudget_fee_and_rbhAge_259",
 			Description: "260 blocks testing rbhAge=259 (>254) & external dict, isParsed exceptions (System/Tokenkeg raw, customProg parsed), ComputeBudget fee hit/mismatch/MaxUint64-overflow/truncated",
 			RawJSON:     wrapBlocks(blocks, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 14. V5 PubkeyDictV5: canonical ATAs (Tokenkeg & Token2022), non-canonical bump-exception ATA,
+	// 14. PubkeyDict: canonical ATAs (Tokenkeg & Token2022), non-canonical bump-exception ATA,
 	//     CreateAccountWithSeed (lamports=2039280/space=165 hit + non-standard miss + empty/UTF-8/32B seeds)
 	{
 		rawAlice := synthPubkeyRaw("alice")
@@ -839,13 +839,13 @@ func BuildAdversarialCorpus() []AdversarialCase {
 			bh0, synthSig("v5-pkdict-1"))
 		blk := fmt.Sprintf(`{"blockHeight":800,"blockNumber":990000,"blockTime":1760010000,"blockhash":"%s","parentSlot":989999,"previousBlockhash":"%s","transactions":[%s]}`, bh1, bh0, tx)
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_pubkey_dict_ata_bump_exc_and_create_with_seed",
+			Name:        "pubkey_dict_ata_bump_exc_and_create_with_seed",
 			Description: "Canonical + non-canonical bump-exception ATAs (Tokenkeg & Token2022) and CreateAccountWithSeed (lamports=2039280/space=165 hits & misses, empty/escaped/32B seeds)",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 15. V5 Signatures S3: on-curve R, off-curve R, non-canonical y>=p R, y=1 edge R, sig[63]<16 & sig[63]>=16, multi-sig
+	// 15. Signatures S4: on-curve R, off-curve R, non-canonical y>=p R, y=1 edge R, sig[63]<16 & sig[63]>=16, multi-sig
 	{
 		rOn1 := synthOnCurve32("s3-on-1")
 		rOn2 := synthOnCurve32("s3-on-2")
@@ -884,13 +884,13 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blk := fmt.Sprintf(`{"blockHeight":810,"blockNumber":991000,"blockTime":1760011000,"blockhash":"%s","parentSlot":990999,"previousBlockhash":"%s","transactions":[%s]}`,
 			bh1, bh0, strings.Join(txs, ","))
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_signatures_s3_oncurve_offcurve_and_high_byte63",
-			Description: "Ed25519 S3 edge cases: on-curve/off-curve/y>=p/y=1 R points combined with sig[63] in {0,2,5,15,16,171,255} and multi-sig txs",
+			Name:        "signatures_s4_oncurve_offcurve_and_high_byte63",
+			Description: "Ed25519 S4 edge cases: on-curve/off-curve/y>=p/y=1 R points combined with sig[63] in {0,2,5,15,16,171,255} and multi-sig txs",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 16. V5 RawInstrAccounts 5I+++: >= 90 txs crossing MultiKey(2, thr=75), AK0Pred, DerivedPred ATA & WSOL-ATA,
+	// 16. RawInstrAccounts: >= 90 txs crossing MultiKey, AK0Pred, DerivedPred ATA & WSOL-ATA,
 	//     duplicate slots, non-canonical ATA miss, inner parent refs, and external account (0xFF escape)
 	{
 		const pkWSOL = "So11111111111111111111111111111111111111112"
@@ -933,14 +933,14 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blk := fmt.Sprintf(`{"blockHeight":820,"blockNumber":992000,"blockTime":1760012000,"blockhash":"%s","parentSlot":991999,"previousBlockhash":"%s","transactions":[%s]}`,
 			bh1, bh0, strings.Join(txs, ","))
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_raw_accounts_5ippp_dag_multikey_and_ext",
+			Name:        "raw_accounts_multikey_and_ext",
 			Description: "90 txs crossing 5I+++ MultiKey(2,thr=75) with AK0Pred, DerivedPred ATA/WSOL-ATA hits & misses, dup slots, inner refs, and external 0xFF accounts",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 17. V5 RawData V6: VecUnroll (OPT-4), Borsh-shift unaligned fields (OPT-3b), Cross-prog intra-tx span dedup (OPT-1),
-	//     Slippage-BPS (OPT-3d), and ComputeBudget V6 lengths {1,5,6,9,37,69,80} (OPT-5)
+	// 17. RawData: VecUnroll, Borsh-shift unaligned fields, Cross-prog intra-tx span dedup,
+	//     Slippage-BPS, and ComputeBudget lengths {1,5,6,9,37,69,80}
 	{
 		pkVecProg := synthPubkey("v5-vec-prog")
 		pkShiftProg := synthPubkey("v5-shift-prog")
@@ -1097,13 +1097,13 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blk := fmt.Sprintf(`{"blockHeight":830,"blockNumber":%d,"blockTime":%d,"blockhash":"%s","parentSlot":%d,"previousBlockhash":"%s","transactions":[%s]}`,
 			blkSlot, blkTime, bh1, blkSlot-1, bh0, strings.Join(txs, ","))
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_rawdata_vec_unroll_borsh_shift_span_dedup_slippage_cb",
-			Description: "40 txs exercising RawData V6: VecUnroll (0..8 elems + malformed), Borsh-shift unaligned u64s, cross-prog span dedup, slippage-BPS, and CB lengths {1,5,6,9,37,69,80}",
+			Name:        "rawdata_vec_unroll_borsh_shift_span_dedup_slippage_cb",
+			Description: "40 txs exercising RawData: VecUnroll (0..8 elems + malformed), Borsh-shift unaligned u64s, cross-prog span dedup, slippage-BPS, and CB lengths {1,5,6,9,37,69,80}",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 18. V5 ReturnData V6: exact match, partial substring (rd inside instr & instr inside rd with prefix/suffix), empty, unique 288B
+	// 18. ReturnData: exact match, partial substring (rd inside instr & instr inside rd with prefix/suffix), empty, unique 288B
 	{
 		rawInstr1 := make([]byte, 140)
 		for i := range rawInstr1 {
@@ -1152,13 +1152,13 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blk := fmt.Sprintf(`{"blockHeight":840,"blockNumber":994000,"blockTime":1760014000,"blockhash":"%s","parentSlot":993999,"previousBlockhash":"%s","transactions":[%s]}`,
 			bh1, bh0, strings.Join(txs, ","))
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_returndata_partial_substring_and_edge_cases",
-			Description: "ReturnData V6: exact match, partial substring (rd inside instr & instr inside rd with prefix/suffix), empty base64, unique 288B payload",
+			Name:        "returndata_partial_substring_and_edge_cases",
+			Description: "ReturnData: exact match, partial substring (rd inside instr & instr inside rd with prefix/suffix), empty base64, unique 288B payload",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 19. V5 ParsedInstrStrings V6: hex memos (lower, upper, mixed-case, 0x, 0X, prefix:hex, odd-len, empty, escaped quotes)
+	// 19. ParsedInstrStrings: hex memos (lower, upper, mixed-case, 0x, 0X, prefix:hex, odd-len, empty, escaped quotes)
 	{
 		memos := []string{
 			`deadbeef0123456789abcdef01234567`,
@@ -1182,13 +1182,13 @@ func BuildAdversarialCorpus() []AdversarialCase {
 			pkAlice, pkMemoV2, strings.Join(instrs, ","), bh0, synthSig("v5-hexmemo-1"))
 		blk := fmt.Sprintf(`{"blockHeight":850,"blockNumber":995000,"blockTime":1760015000,"blockhash":"%s","parentSlot":994999,"previousBlockhash":"%s","transactions":[%s]}`, bh1, bh0, tx)
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_parsed_strings_hex_memos_and_case_preservation",
-			Description: "ParsedInstrStrings V6 hex memos: lower/upper/mixed-case, 0x/0X, prefix:hex, odd-len, empty, and JSON escapes",
+			Name:        "parsed_strings_hex_memos_and_case_preservation",
+			Description: "ParsedInstrStrings hex memos: lower/upper/mixed-case, 0x/0X, prefix:hex, odd-len, empty, and JSON escapes",
 			RawJSON:     wrapBlocks([]string{blk}, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 20. V5 SuperTx V6: 270 distinct K5 buckets (>256 spillover into bucket 255), ak0 CU delta & rbhAge mod-254,
+	// 20. Large multi-program tx diversity: 270 distinct programs, ak0 CU delta & rbhAge jumps,
 	//     plus non-ASCII-sorted JSON keys & pretty-printed whitespace fallback
 	{
 		const nDistinct = 270
@@ -1236,24 +1236,24 @@ func BuildAdversarialCorpus() []AdversarialCase {
 		blocks = append(blocks, prettyBlk)
 		_ = nDistinct
 		cases = append(cases, AdversarialCase{
-			Name:        "v5_supertx_k5_270_buckets_spillover_and_noncanonical_json",
-			Description: "270 distinct K5 buckets (>256 spillover), ak0 CU/rbhAge jumps, plus non-ASCII key-order tx and pretty-printed block fallback",
+			Name:        "diverse_programs_and_noncanonical_json",
+			Description: "270 distinct programs, ak0 CU/rbhAge jumps, plus non-ASCII key-order tx and pretty-printed block fallback",
 			RawJSON:     wrapBlocks(blocks, "[", "\n,", "\n]"),
 		})
 	}
 
-	// 21. V8 Go-map randomized key order on EVERY object + Solana version:1 + message.transactionConfig (null, non-null, raw fallback) + omitted TB programId
+	// 21. Go-map randomized key order on EVERY object + Solana version:1 + message.transactionConfig (null, non-null, raw fallback) + omitted TB programId + epoch boundary numRewardPartitions + 10^19 token balance
 	{
 		tx1 := fmt.Sprintf(`{"version":1,"transaction":{"signatures":["%s"],"message":{"recentBlockhash":"%s","transactionConfig":{"priorityFee":10000,"computeUnitLimit":200000,"loadedAccountsDataSizeLimit":null,"heapSize":65536},"accountKeys":[{"writable":true,"pubkey":"%s","source":"transaction","signer":true},{"source":"transaction","pubkey":"%s","writable":true,"signer":false},{"signer":false,"source":"transaction","writable":false,"pubkey":"%s"}],"instructions":[{"stackHeight":1,"programId":"%s","program":"spl-token","parsed":{"type":"transferChecked","info":{"tokenAmount":{"uiAmount":2.5,"decimals":6,"amount":"2500000","uiAmountString":"2.5"},"source":"%s","mint":"%s","destination":"%s","authority":"%s"}}}]}},"meta":{"status":{"Ok":null},"fee":15000,"preBalances":[1000000,2039280,1],"postBalances":[985000,2039280,1],"innerInstructions":[],"preTokenBalances":[{"mint":"%s","accountIndex":1,"uiTokenAmount":{"uiAmountString":"5","uiAmount":5.0,"decimals":6,"amount":"5000000"},"owner":"%s"}],"postTokenBalances":[{"uiTokenAmount":{"decimals":6,"uiAmount":2.5,"amount":"2500000","uiAmountString":"2.5"},"programId":"%s","owner":"%s","mint":"%s","accountIndex":1}],"rewards":null,"computeUnitsConsumed":12000,"costUnits":16000,"err":null}}`,
 			synthSig("v8-v1-1"), bh0, pkAlice, pkATA1, pkTokenkeg, pkTokenkeg, pkATA1, pkMintA, pkATA1, pkAlice,
 			pkMintA, pkAlice, pkTokenkeg, pkAlice, pkMintA)
 		tx2 := fmt.Sprintf(`{"transaction":{"message":{"instructions":[],"transactionConfig":{"extraFutureKey":true,"priorityFee":null},"accountKeys":[{"pubkey":"%s","writable":true,"signer":true,"source":"transaction"}],"recentBlockhash":"%s"},"signatures":["%s"]},"version":1,"meta":{"err":null,"costUnits":1200,"computeUnitsConsumed":450,"rewards":null,"preTokenBalances":[],"postTokenBalances":[],"innerInstructions":[],"postBalances":[995000],"preBalances":[1000000],"fee":5000,"status":{"Ok":null}}}`,
 			pkAlice, bh0, synthSig("v8-v1-2"))
-		blk := fmt.Sprintf(`{"blockTime":1770000123,"blockHeight":476497000,"blockNumber":476497001,"previousBlockhash":"%s","blockhash":"%s","parentSlot":476497000,"transactions":[%s,%s]}`,
+		blk := fmt.Sprintf(`{"blockTime":1770000123,"blockHeight":476497000,"blockNumber":476497001,"previousBlockhash":"%s","blockhash":"%s","parentSlot":476497000,"transactions":[%s,%s],"numRewardPartitions":298}`,
 			bh0, bh1, tx1, tx2)
 		cases = append(cases, AdversarialCase{
-			Name:        "v8_randomized_gomap_keyorder_and_v1_transactionConfig",
-			Description: "Go-map randomized key order on every object, Solana version:1, message.transactionConfig (structured + raw fallback), omitted TB programId",
+			Name:        "randomized_gomap_keyorder_v1_txcfg_and_numRewardPartitions",
+			Description: "Go-map randomized key order on every object, Solana version:1, message.transactionConfig (structured + raw fallback), omitted TB programId, and epoch-boundary numRewardPartitions",
 			RawJSON:     wrapBlocks([]string{blk}, "[", ",", "]"),
 		})
 	}

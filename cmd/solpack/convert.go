@@ -265,7 +265,7 @@ func processConvertFile(
 		return out
 	}
 
-	// 4. Stream-compress SLPK v9 container directly into <out>.slpk.zst.tmp, then Flush + Sync + Close.
+	// 4. Stream-compress SLPK v11 container directly into <out>.slpk.zst.tmp, then Flush + Sync + Close.
 	if err := os.MkdirAll(filepath.Dir(tmpPath), 0o755); err != nil {
 		bin = nil
 		return logFailure(StageWrite, err, origHash, "", 0, nil, "")

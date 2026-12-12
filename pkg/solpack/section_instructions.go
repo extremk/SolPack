@@ -14,7 +14,7 @@ import (
 const piNumChunks = 16
 
 // =============================================================================
-// SLPK v9 Section 9: SecParsedInstrs
+// SLPK v11 Section 9: SecParsedInstrs
 //   - Unified Tx-Shape Template Dict (layout + parsedTags, top-4096, 1B fast IDs)
 //   - Zero-route (shapeID, ak0)-ordered payload emission (16 deterministic chunks)
 //   - Top-13 typed parsed handlers + 1-pass txRunningBal + free-bit PK/amt preds

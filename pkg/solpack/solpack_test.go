@@ -551,7 +551,7 @@ func TestV3AdversarialRawAndPhase2B(t *testing.T) {
 		t.Fatalf("v3 Encode(W=8): %v", err)
 	}
 	if !bytes.Equal(bin1, bin8) {
-		t.Fatalf("v3 Encode not deterministic between W=1 (%d B) and W=8 (%d B)", len(bin1), len(bin8))
+		t.Fatalf("SLPK v11 Encode not deterministic between W=1 (%d B) and W=8 (%d B)", len(bin1), len(bin8))
 	}
 	got, err := Decode(bin8, Options{Workers: 8})
 	if err != nil {
@@ -656,7 +656,7 @@ func TestKeyOrderPermutationCodec(t *testing.T) {
 	}
 }
 
-func TestV8RandomizedKeyOrderAndV1TxConfig(t *testing.T) {
+func TestRandomizedKeyOrderAndV1TxConfig(t *testing.T) {
 	sig1 := EncodeBase58String(bytes.Repeat([]byte{0x71}, 64))
 	sig2 := EncodeBase58String(bytes.Repeat([]byte{0x72}, 64))
 	bh0 := EncodeBase58String(bytes.Repeat([]byte{0xC0}, 32))
@@ -686,10 +686,10 @@ func TestV8RandomizedKeyOrderAndV1TxConfig(t *testing.T) {
 		t.Fatalf("Encode(W=8): %v", err)
 	}
 	if !bytes.Equal(bin1, bin8) {
-		t.Fatalf("v8 randomized key-order non-deterministic: W=1=%d vs W=8=%d", len(bin1), len(bin8))
+		t.Fatalf("randomized key-order non-deterministic: W=1=%d vs W=8=%d", len(bin1), len(bin8))
 	}
 
-	// Verify EncodeReader and EncodeFile produce byte-identical SLPK v8 binary
+	// Verify EncodeReader and EncodeFile produce byte-identical SLPK v11 binary
 	binR, err := EncodeReader(bytes.NewReader(rawJSON), Options{Workers: 4})
 	if err != nil {
 		t.Fatalf("EncodeReader: %v", err)
@@ -697,7 +697,7 @@ func TestV8RandomizedKeyOrderAndV1TxConfig(t *testing.T) {
 	if !bytes.Equal(bin1, binR) {
 		t.Fatalf("EncodeReader mismatch vs Encode: %d vs %d", len(binR), len(bin1))
 	}
-	tmpPath := filepath.Join(t.TempDir(), "v8_test.json")
+	tmpPath := filepath.Join(t.TempDir(), "v11_test.json")
 	if err := os.WriteFile(tmpPath, rawJSON, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -715,14 +715,14 @@ func TestV8RandomizedKeyOrderAndV1TxConfig(t *testing.T) {
 		t.Fatalf("Decode: %v", err)
 	}
 	if !bytes.Equal(got, rawJSON) {
-		t.Fatalf("v8 randomized key-order Decode mismatch:\nWANT: %s\nGOT:  %s", string(rawJSON), string(got))
+		t.Fatalf("randomized key-order Decode mismatch:\nWANT: %s\nGOT:  %s", string(rawJSON), string(got))
 	}
 	var streamed bytes.Buffer
 	if err := DecodeToWriter(bin8, &streamed, Options{Workers: 4}); err != nil {
 		t.Fatalf("DecodeToWriter: %v", err)
 	}
 	if !bytes.Equal(streamed.Bytes(), rawJSON) {
-		t.Fatalf("v8 DecodeToWriter mismatch")
+		t.Fatalf("DecodeToWriter mismatch")
 	}
 
 	// Verify streaming CompressSLPKToWriter (CanonMF parity with CompressSLPK) + CompressSLPKStream + DecompressStreamToWriter

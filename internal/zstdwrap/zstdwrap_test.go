@@ -47,7 +47,7 @@ func TestCompressLazy15AndMultiFrameRoundtrip(t *testing.T) {
 	if _, err := rand.Read(rnd); err != nil {
 		t.Fatal(err)
 	}
-	tail := bytes.Repeat([]byte("solpack-v8-frame-tail!"), 4096)
+	tail := bytes.Repeat([]byte("solpack-v11-frame-tail!"), 4096)
 
 	chunks := [][]byte{comp, comp[:65536], tail, rnd}
 	var want []byte
@@ -148,7 +148,7 @@ func TestCompressFramesTinyTailDataDogCompat(t *testing.T) {
 func TestStreamWriterReaderAndCompressBytesToWriter(t *testing.T) {
 	payload := bytes.Repeat([]byte(`{"slot":476497001,"fee":5000,"status":{"Ok":null},"sig":"5abcXYZ"},`), 5000)
 
-	// 1. CompressBytesToWriter (pledged source size, single frame, checksum=true, long=27)
+	// 1. CompressBytesToWriter (pledged source size, single frame, checksum=true, default long=23)
 	var buf bytes.Buffer
 	n, err := CompressBytesToWriter(&buf, payload, DefaultLazy15Config())
 	if err != nil {

@@ -21,7 +21,7 @@ Every change to `pkg/solpack` or `internal/zstdwrap` must uphold these invariant
 2. **Worker Determinism**: `Encode` / `EncodeFile` / `CompressSLPK` must produce bit-identical bytes for `Workers=1` and `Workers=32`.
 3. **Strict RFC 8878 Zstd Compliance**:
    - No nested compression (gzip/zlib/zstd/lz4/snappy/brotli) inside SLPK sections.
-   - Standard Zstd frames with window size `<= 128 MiB` (`--long=27`) and XXH64 checksum enabled (`--check`).
+   - Standard Zstd frames with window size `<= 8 MiB` (`--long=23`) and XXH64 checksum enabled (`--check`).
    - Full decode parity with `github.com/DataDog/zstd` (`DecompressInto` and `NewReader`).
 
 ## Running Checks & Tests

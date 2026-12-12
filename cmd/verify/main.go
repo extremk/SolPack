@@ -89,33 +89,32 @@ func runAuditCmd(args []string) {
 	fmt.Printf("SLPK Container:   version=%d | blocks=%d | txs=%d | sections=%d | rawBin=%d B (%.2f MiB)\n",
 		rep.SLPKVersion, rep.SLPKBlocks, rep.SLPKTxs, rep.SLPKSectionCount, rep.SLPKBinaryBytes, mib(rep.SLPKBinaryBytes))
 	fmt.Printf("Nested Compress:  NONE detected (%d findings) [PASS]\n", len(rep.NestedFindings))
-	fmt.Printf("V5 RFC8878 Canon: %d B (%.3f MiB) | frames=%d (comp=%d raw=%d) | maxWin=%d B (<=128 MiB: %v, check=%v) | ratio=%.3fx vs raw | delta vs v4: %+d B | %.2f%% vs baseline (%d B) | zEnc=%v parDec=%v ddStream=%v\n",
-		rep.CanonicalV5Bytes, mib(rep.CanonicalV5Bytes),
-		rep.CanonicalV5Stream.FrameCount, rep.CanonicalV5Stream.CompressedFrames, rep.CanonicalV5Stream.RawOnlyFrames,
-		rep.CanonicalV5Stream.MaxWindowSize, rep.CanonicalV5Stream.AllWindowCompliant, rep.CanonicalV5Stream.AllHaveChecksum,
-		float64(rep.RawJSONBytes)/float64(rep.CanonicalV5Bytes),
-		rep.CanonicalV5Bytes-BaselineV4STBytes,
-		100.0*float64(rep.CanonicalV5Bytes)/float64(BaselineLazy15STBytes), BaselineLazy15STBytes,
-		rep.CanonicalV5Time.Round(time.Millisecond), rep.CanonicalV5ParDecT.Round(time.Millisecond), rep.CanonicalV5DDDecT.Round(time.Millisecond))
-	fmt.Printf("Zstd L15 Lazy ST: %d B (%.3f MiB) | frames=%d (comp=%d raw=%d) | maxWin=%d B (<=128 MiB: %v, check=%v) | ratio=%.3fx vs raw | delta vs v4: %+d B | %.2f%% vs baseline (%d B) | time=%v\n",
+	maxWinMiB := MaxAllowedWindowBytes >> 20
+	fmt.Printf("RFC8878 CanonMF:  %d B (%.3f MiB) | frames=%d (comp=%d raw=%d) | maxWin=%d B (<=%d MiB: %v, check=%v) | ratio=%.3fx vs raw | %.2f%% vs baseline (%d B) | zEnc=%v parDec=%v ddStream=%v\n",
+		rep.CanonicalMFBytes, mib(rep.CanonicalMFBytes),
+		rep.CanonicalMFStream.FrameCount, rep.CanonicalMFStream.CompressedFrames, rep.CanonicalMFStream.RawOnlyFrames,
+		rep.CanonicalMFStream.MaxWindowSize, maxWinMiB, rep.CanonicalMFStream.AllWindowCompliant, rep.CanonicalMFStream.AllHaveChecksum,
+		float64(rep.RawJSONBytes)/float64(rep.CanonicalMFBytes),
+		100.0*float64(rep.CanonicalMFBytes)/float64(BaselineLazy15STBytes), BaselineLazy15STBytes,
+		rep.CanonicalMFTime.Round(time.Millisecond), rep.CanonicalMFParDecT.Round(time.Millisecond), rep.CanonicalMFDDDecT.Round(time.Millisecond))
+	fmt.Printf("Zstd L15 Lazy ST: %d B (%.3f MiB) | frames=%d (comp=%d raw=%d) | maxWin=%d B (<=%d MiB: %v, check=%v) | ratio=%.3fx vs raw | %.2f%% vs baseline (%d B) | time=%v\n",
 		rep.RecompSTBytes, mib(rep.RecompSTBytes),
 		rep.RecompSTStream.FrameCount, rep.RecompSTStream.CompressedFrames, rep.RecompSTStream.RawOnlyFrames,
-		rep.RecompSTStream.MaxWindowSize, rep.RecompSTStream.AllWindowCompliant, rep.RecompSTStream.AllHaveChecksum,
+		rep.RecompSTStream.MaxWindowSize, maxWinMiB, rep.RecompSTStream.AllWindowCompliant, rep.RecompSTStream.AllHaveChecksum,
 		float64(rep.RawJSONBytes)/float64(rep.RecompSTBytes),
-		rep.RecompSTBytes-BaselineV4STBytes,
 		100.0*float64(rep.RecompSTBytes)/float64(BaselineLazy15STBytes), BaselineLazy15STBytes,
 		rep.RecompSTTime.Round(time.Millisecond))
-	fmt.Printf("Zstd L15 MT+OV9:  %d B (%.3f MiB) | frames=%d | maxWin=%d B (<=128 MiB: %v, check=%v) | time=%v\n",
+	fmt.Printf("Zstd L15 MT+OV9:  %d B (%.3f MiB) | frames=%d | maxWin=%d B (<=%d MiB: %v, check=%v) | time=%v\n",
 		rep.RecompMT32OV9Bytes, mib(rep.RecompMT32OV9Bytes),
 		rep.RecompMT32OV9Stream.FrameCount,
-		rep.RecompMT32OV9Stream.MaxWindowSize, rep.RecompMT32OV9Stream.AllWindowCompliant, rep.RecompMT32OV9Stream.AllHaveChecksum,
+		rep.RecompMT32OV9Stream.MaxWindowSize, maxWinMiB, rep.RecompMT32OV9Stream.AllWindowCompliant, rep.RecompMT32OV9Stream.AllHaveChecksum,
 		rep.RecompMT32OV9Time.Round(time.Millisecond))
 	if rep.InputZstBytes > 0 && rep.InputStreamAudit != nil {
-		fmt.Printf("Input Archive:    %d B (%.3f MiB) | frames=%d (comp=%d raw=%d) | maxWin=%d B (<=128 MiB: %v, check=%v) | delta vs v4: %+d B | matchesRecomp=%v\n",
+		fmt.Printf("Input Archive:    %d B (%.3f MiB) | frames=%d (comp=%d raw=%d) | maxWin=%d B (<=%d MiB: %v, check=%v) | matchesRecomp=%v\n",
 			rep.InputZstBytes, mib(rep.InputZstBytes),
 			rep.InputStreamAudit.FrameCount, rep.InputStreamAudit.CompressedFrames, rep.InputStreamAudit.RawOnlyFrames,
-			rep.InputStreamAudit.MaxWindowSize, rep.InputStreamAudit.AllWindowCompliant, rep.InputStreamAudit.AllHaveChecksum,
-			rep.InputZstBytes-BaselineV4STBytes, rep.InputMatchesRecomp)
+			rep.InputStreamAudit.MaxWindowSize, maxWinMiB, rep.InputStreamAudit.AllWindowCompliant, rep.InputStreamAudit.AllHaveChecksum,
+			rep.InputMatchesRecomp)
 	}
 	fmt.Printf("DataDog/zstd Dec: DecompressInto=%v | NewReader(stream)=%v | bothMatch=%v [PASS]\n",
 		rep.DecompIntoTime.Round(time.Millisecond), rep.DecompStreamTime.Round(time.Millisecond), rep.DecompBothMatch)
@@ -131,7 +130,7 @@ func runAuditCmd(args []string) {
 	}
 	if rep.DeterminismChecked {
 		fmt.Printf("Determinism:      SLPK(W=%d==W=1): %v | CompressSLPK(W=%d==W=1): %v [PASS]\n",
-			*workers, rep.DeterminismExact, *workers, rep.CanonicalV5DetExact)
+			*workers, rep.DeterminismExact, *workers, rep.CanonicalMFDetExact)
 	}
 
 	fmt.Printf("\n--- Byte-Exact Lossless Verification ---\n")

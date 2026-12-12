@@ -2,11 +2,11 @@
 
 # solpack
 
-**100% Byte-for-Byte Lossless Solana `jsonParsed` Block Archive Compressor (SLPK v9)**
+**100% Byte-for-Byte Lossless Solana `jsonParsed` Block Archive Compressor & Converter (SLPK v11)**
 
 [![Go Version](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Format](https://img.shields.io/badge/Format-SLPK%20v9%20%2B%20RFC%208878%20Zstd-2ea44f)](#slpk-v9-architecture--format-overview)
+[![Format](https://img.shields.io/badge/Format-SLPK%20v11%20%2B%20RFC%208878%20Zstd-2ea44f)](#slpk-v11-architecture--format-overview)
 
 [简体中文](README.md) | English
 
@@ -14,83 +14,49 @@
 
 ---
 
-`solpack` is a high-throughput, **100% byte-for-byte lossless** columnar archive compressor and Go library purpose-built for Solana `jsonParsed` block dumps (e.g. 1,000-block JSON arrays per file). By decomposing JSON blocks into 12 homogeneous columnar sections (SLPK v9 container) and compressing them into standard RFC 8878 concatenated Zstd frames (`libzstd` v1.5.7, Level 15 `lazy`, `--long=27`, `--check`), `solpack` achieves **48x–73x (59.4x avg)** compression on real mainnet data at **1.22 GiB/s encode** and **2.01 GiB/s decode**, while reproducing the original JSON **byte-for-byte identically**.
+`solpack` is a high-throughput, **100% byte-for-byte lossless** columnar archive compressor, legacy `.json.zst` converter, and Go library purpose-built for Solana `jsonParsed` block dumps (e.g. 1,000-block JSON arrays per file). By decomposing JSON blocks into 12 homogeneous columnar sections (**SLPK v11** container — v11 only, with no legacy version backward compatibility) and compressing them into standard RFC 8878 concatenated Zstd frames (`libzstd` v1.5.7, Level 15 `lazy`, `--long=23` (8 MiB window), `--check`), `solpack` achieves **48x–79x** compression on real mainnet data while reproducing the original JSON **byte-for-byte identically**.
 
 ## Key Highlights
 
-- **100% Byte-Exact Lossless**: Preserves top-level framing/separators, arbitrary JSON key orders, float formatting (Ryu/Python `.0`/scientific notation), string escapes, and falls back losslessly for non-standard blocks or transactions.
-- **Extreme Compression Ratio**: Compresses a **41.86 GB** (38.98 GiB) 16-file mainnet corpus down to **704.58 MB** — **59.406x** average compression, **5.33x smaller** than raw `zstd -15`.
-- **High Throughput & Low Memory**: 31-stripe parallel `ReadAt` streaming parser (`EncodeFile`) and sliding-window work-stealing renderer (`DecodeToWriter`) avoid holding the full raw JSON on the heap; achieves **1.22 GiB/s** encode+zstd and **2.01 GiB/s** decode at 32 workers.
-- **Strict RFC 8878 Vanilla Zstd Output**: Zero nested compression. Outputs standard concatenated Zstd frames (window ≤ 128 MiB, XXH64 frame checksums enabled) readable by any standard `zstd` decoder or `DataDog/zstd`.
+- **100% Byte-Exact Lossless**: Preserves top-level framing/separators, arbitrary JSON key orders, float formatting (Ryu/Python `.0`/scientific notation), string escapes, epoch-boundary `numRewardPartitions`, full `uint64` token balances (including $10^{19}$), and falls back losslessly for non-standard blocks or transactions.
+- **Extreme Compression Ratio & Low Memory**: Achieves **48x–79x** compression vs raw JSON (**3.8x–5.4x smaller** than legacy `.json.zst`, saving 74%–81% disk space). Default `--long=23` (8 MiB window) keeps multi-file parallel RSS low.
+- **Streaming Archive Converter (`convert` / `repack`)**: Converts legacy `.json.zst` directly to `.slpk.zst` in a single streaming pass (zero temporary JSON on disk, zero full JSON heap buffer), with randomized file shuffling (`-shuffle=true`) enabled by default to surface edge cases across all epochs quickly.
+- **Strict RFC 8878 Vanilla Zstd Output**: Zero nested compression. Outputs standard concatenated Zstd frames (default window ≤ 8 MiB, XXH64 frame checksums enabled) readable by any standard `zstd` decoder or `DataDog/zstd`.
 - **Bit-Deterministic Across Worker Counts**: Produces **bit-identical** `.slpk.zst` archives regardless of concurrency (`W=32 == W=1`).
-- **Production-Safe CLI**:
-  - Automatic post-compress **SIMD XXH3-128** (AVX-512 / AVX2 / SSE2 / NEON) byte-exact verification (`-verify=true`).
+- **Production-Safe Verification & Diagnostics**:
+  - Automatic post-compress/post-convert **SIMD XXH3-128** (AVX-512 / AVX2 / SSE2 / NEON) byte-exact verification (`-verify=true`).
   - Atomic temporary writes (`.tmp` -> verify -> rename) with zero partial artifacts left on failure.
-  - Structured diagnostics created only on errors: `solpack_errors.jsonl`, `solpack_failed_files.txt`, and minimal failing block repro JSONs in `failed_cases/`.
+  - Structured diagnostics created only when triggered: `solpack_errors.jsonl`, `solpack_failed_files.txt`, failing block repros in `failed_cases/`, and `solpack_fallbacks.jsonl` for fallback research.
 
-## Verified Benchmarks
+## SLPK v11 Architecture & Format Overview
 
-Test machine: AMD Ryzen 9 7945HX (16C/32T), Go 1.27.1, CGO + `libzstd` 1.5.7 (`L15 lazy`, `--long=27`, `--check`), `W=32`.
+> **Versioning Policy**: `solpack` exclusively implements **`FormatVersion = 11`** (`InspectSections` strictly rejects any version other than `11`). No legacy format implementations are retained.
 
-### 1. Single-File Comparison (`Solana_476574000-476574999.json`, 1,523,506,342 B / 1.45 GiB)
-
-| Method | Compressed Size | Ratio | % of Raw | Encode + Zstd | Decode + Render | Peak RSS (Enc / Dec) |
-|---|---:|---:|---:|---:|---:|---:|
-| Raw `zstd -15` (ST) | 168.05 MB | 9.07x | 11.03% | — | — | — |
-| `solpack` v8 baseline (CanonMF) | 31,619,548 B | 48.182x | 2.08% | 2.002s | 1.481s | 1,932 / 941 MiB |
-| **`solpack` v9 (CanonMF)** | **31,539,347 B** | **48.305x** | **2.07%** | **1.275s** (CLI bench `1.17s`) | **854ms** (CLI bench `802ms`) | **1,567 / 834 MiB** |
-
-> SLPK v9 is **5.33x smaller** than raw `zstd -15`. Compared to the v8 baseline, it saves an additional `80,201 B`, speeds up streaming encode by **1.57x** (`-36.3%`) and streaming decode by **1.73x** (`-42.3%`), and cuts Peak RSS by **365 MiB** (encode) and **107 MiB** (decode).
-
-### 2. Full 16-File Mainnet Corpus (41.86 GB / 38.98 GiB Total)
-
-| File (1,000 blocks/file) | Raw Bytes | SLPK v9 `.slpk.zst` (B) | Ratio | Enc + Zstd | Decode Only | XXH3-128 |
-|---|---:|---:|---:|---:|---:|:---:|
-| `Solana_435090000-435090999.json` | 2,437,940,945 | 44,251,633 | 55.093x | 1.899s | 1.201s | PASS |
-| `Solana_443926000-443926999.json` | 2,569,003,624 | 46,197,610 | 55.609x | 2.070s | 1.260s | PASS |
-| `Solana_444069000-444069999.json` | 2,758,064,727 | 48,633,168 | 56.712x | 2.093s | 1.311s | PASS |
-| `Solana_444316000-444316999.json` | 2,668,670,645 | 46,117,336 | 57.867x | 2.122s | 1.400s | PASS |
-| `Solana_444392000-444392999.json` | 2,867,896,508 | 45,768,179 | 62.661x | 2.170s | 1.385s | PASS |
-| `Solana_446580000-446580999.json` | 3,191,156,378 | 52,265,048 | 61.057x | 2.408s | 1.601s | PASS |
-| `Solana_446628000-446628999.json` | 3,006,740,922 | 46,100,055 | 65.222x | 2.618s | 1.357s | PASS |
-| `Solana_450778000-450778999.json` | 3,539,210,616 | 48,503,976 | 72.967x | 2.218s | 1.467s | PASS |
-| `Solana_452822000-452822999.json` | 2,972,130,037 | 45,929,254 | 64.711x | 2.157s | 1.282s | PASS |
-| `Solana_453437000-453437999.json` | 2,952,683,718 | 46,861,640 | 63.009x | 2.184s | 1.289s | PASS |
-| `Solana_454116000-454116999.json` | 3,189,184,546 | 44,938,090 | 70.968x | 2.246s | 1.384s | PASS |
-| `Solana_461337000-461337999.json` | 2,075,341,294 | 42,578,111 | 48.742x | 1.671s | 1.026s | PASS |
-| `Solana_462087000-462087999.json` | 2,512,660,409 | 42,803,688 | 58.702x | 1.884s | 1.060s | PASS |
-| `Solana_462977000-462977999.json` | 2,141,565,479 | 43,285,560 | 49.475x | 1.790s | 942ms | PASS |
-| `Solana_476497000-476497999.json` | 1,450,472,942 | 28,809,533 | 50.347x | 1.285s | 706ms | PASS |
-| `Solana_476574000-476574999.json` | 1,523,506,342 | 31,539,347 | 48.305x | 1.253s | 766ms | PASS |
-| **TOTAL (16 files, 38.98 GiB)** | **41,856,229,132** | **704,582,228** | **59.406x** | **32.068s (`1.22 GiB/s`)** | **19.436s (`2.01 GiB/s`)** | **16/16 PASS** |
-
-## SLPK v9 Architecture & Format Overview
-
-`solpack` uses a two-stage pipeline: **domain-specific lossless columnar encoding (SLPK v9)** followed by **canonical section-aligned RFC 8878 multi-frame Zstd compression (CanonMF)**.
+`solpack` uses a two-stage pipeline: **domain-specific lossless columnar encoding (SLPK v11)** followed by **canonical section-aligned RFC 8878 multi-frame Zstd compression (CanonMF)**.
 
 ```text
-Raw Solana jsonParsed (.json)
+Raw Solana jsonParsed (.json or legacy .json.zst)
    │
-   ▼  [1] 31-stripe parallel ReadAt streaming scan -> Flat-POD Arenas
-   ▼  [2] 64-shard parallel Global Pubkey & Blockhash Dict + l2g remap
-   ▼  [3] 12 deterministic columnar sections encoded in parallel (SLPK v9, no nested compression)
-   ▼  [4] Section-aligned RFC 8878 frames -> memory-bounded parallel Zstd L15 lazy
+   ▼  [1] Streaming scan (31-stripe ReadAt or batched reader) -> Flat-POD Arenas
+   ▼  [2] 64-shard parallel Global Pubkey & Blockhash Dict (strict acyclic Base -> PDA1 -> ATA layering)
+   ▼  [3] 12 deterministic columnar sections encoded in parallel (SLPK v11, no nested compression)
+   ▼  [4] Section-aligned RFC 8878 frames -> memory-bounded parallel Zstd L15 lazy (--long=23 --check)
    │
    ▼
 Archive (.slpk.zst)
 ```
 
-SLPK v9 stores 12 sections in canonical order:
+SLPK v11 stores 12 sections in canonical order:
 
 | ID | Section | Description |
 |---:|---|---|
 | 1 | `framing` | Top-level JSON prefix/separators/suffix and raw lossless fallbacks |
-| 2 | `block_headers` | Delta-coded block headers (`blockHeight`, `blockNumber`, `blockTime`, `parentSlot`) |
+| 2 | `block_headers` | Delta-coded block headers (`blockHeight`, `blockNumber`, `blockTime`, `parentSlot`, optional epoch-boundary `numRewardPartitions` + key position) |
 | 3 | `blockhashes` | Raw 32-byte unique blockhashes |
-| 4 | `pubkey_dict` | Rev32Rice-sorted global pubkey dictionary + Top-16 PDA1 + explicit ATA derivation |
+| 4 | `pubkey_dict` | Rev32Rice-sorted global pubkey dictionary + Top-16 PDA1 + explicit ATA (strict acyclic `Base -> PDA1 -> ATA`) |
 | 6 | `tx_meta_accounts` | Tx flags, account-key flags, LUT cache, static account keys, fee/CU/cost/RBH |
 | 7 | `sol_balances` | Chronological stateful SOL balance delta stream |
-| 8 | `token_balances` | Chronological stateful SPL token balance stream with exact Ryu `uiAmount` reconstruction |
+| 8 | `token_balances` | Chronological stateful SPL token balance stream (full `uint64` up to $10^{19}$ + exact Ryu `uiAmount` reconstruction) |
 | 9 | `parsed_instrs` | Instruction topology (with ATA4 folding), Top-13 parsed instruction schemas & generic JSON |
 | 10 | `raw_instr_accounts` | `ProgramGID`-grouped raw instruction account lists (Const/AK0 + TupleDict) |
 | 11 | `raw_instr_data` | Program-grouped raw instruction payloads (CB2 codebook + SpanDedup + VecUnroll + Greedy6 + SelBT) |
@@ -116,9 +82,6 @@ SLPK v9 stores 12 sections in canonical order:
 ### Build from Source
 
 ```bash
-git clone https://github.com/<your-username>/solpack.git
-cd solpack
-
 # Linux / macOS
 CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o solpack ./cmd/solpack
 
@@ -137,41 +100,34 @@ Verify the build:
 
 > Note: CLI interactive help and status messages are in Chinese. All flags and subcommands are standard ASCII.
 
-`solpack` automatically detects logical CPUs and defaults `-threads` to half of logical cores (matching physical cores).
-
-### Compress (Default Mode / `compress` / Alias `encode`)
+### Convert Legacy Archives (`convert` / Alias `repack`)
 
 ```bash
-# Compress a single file (writes alongside input as .slpk.zst with automatic XXH3-128 verification)
+# Convert legacy .json.zst directory to SLPK v11 .slpk.zst using 32 threads, shuffled order, and strict XXH3-128 verification
+solpack convert -in ./legacy_json_zst -out ./solpack_v11 -threads 32 -shuffle=true -verify=true -check=true
+```
+
+### Compress (`compress` / Default Mode / Alias `encode`)
+
+```bash
 solpack -in ./Solana_476574000-476574999.json
-
-# Recursively compress a directory to a target output directory using 16 threads
 solpack compress -in ./raw_blocks -out ./archived_blocks -threads 16
-
-# Delete source JSON files only after verification succeeds and atomic rename completes
-solpack compress -in ./raw_blocks -out ./archived_blocks -verify=true -delete-source=true
-
-# Non-recursive scan and force overwrite existing outputs
-solpack compress -in ./raw_blocks -recursive=false -skip-existing=false
 ```
 
 ### Decompress (`decompress` / Alias `decode`)
 
 ```bash
-# Decompress a single archive and print the restored file's XXH3-128 digest
 solpack decompress -in ./Solana_476574000-476574999.slpk.zst -out ./restored.json -xxhash=true
-
-# Recursively decompress a directory
 solpack decode -in ./archived_blocks -out ./restored_blocks -threads 16
 ```
 
 ### Verify (`verify`)
 
 ```bash
-# Verify archive integrity and byte-exact XXH3-128 parity against original JSON files
-solpack verify -in ./archived_blocks -orig ./raw_blocks -threads 16
+# Verify SLPK v11 archives against raw .json or legacy .json.zst originals
+solpack verify -in ./solpack_v11 -orig ./legacy_json_zst -threads 32
 
-# Integrity-only check when original JSON is absent
+# Integrity-only check when original files are absent
 solpack verify -in ./Solana_476574000-476574999.slpk.zst
 ```
 
@@ -185,23 +141,26 @@ solpack bench -file ./Solana_476574000-476574999.json -workers 32
 
 | Flag | Commands | Default | Description |
 |---|---|---|---|
-| `-in <path>` | `compress`, `decompress`, `verify` | required | Input file or directory |
-| `-out <path>` | `compress`, `decompress` | alongside input | Output file or directory |
-| `-orig <path>` | `verify` | auto-detect sibling `.json` | Original JSON file or directory for byte-exact check |
+| `-in <path>` | `convert`, `compress`, `decompress`, `verify` | required | Input file or directory |
+| `-out <path>` | `convert`, `compress`, `decompress` | alongside input | Output file or directory |
+| `-orig <path>` | `verify` | auto-detect sibling `.json` / `.json.zst` | Original JSON or `.json.zst` file/directory for byte-exact check |
 | `-file <path>` | `bench` | required | Input JSON file for benchmarking |
-| `-threads N` | `compress`, `decompress`, `verify` | `max(NumCPU/2, 1)` | Total worker threads (capped at `max(NumCPU, 32)`) |
-| `-jobs N` | `compress`, `decompress`, `verify` | `0` (auto) | Concurrent file jobs (`0` = memory-safe auto `totalThreads/4`) |
-| `-long W` | `compress`, `bench` | `27` (128 MiB) | Zstd LDM `windowLog` (`0` disables; valid range `10..31`) |
-| `-check` | `compress`, `verify`, `bench` | `true` | Write/require Zstd XXH64 frame checksums |
-| `-verify` | `compress` | `true` | Auto-decompress and verify XXH3-128 byte parity after compress |
-| `-delete-source` | `compress` | `false` | Delete source JSON after verified atomic write |
-| `-recursive` | `compress`, `decompress`, `verify` | `true` | Recursively scan subdirectories |
-| `-pattern` | `compress`, `decompress`, `verify` | `*.json` / `*.slpk.zst` | Filename glob when `-in` is a directory |
-| `-skip-existing` | `compress`, `decompress` | `true` | Skip existing non-empty outputs |
+| `-threads N` | `convert`, `compress`, `decompress`, `verify` | `max(NumCPU/2, 1)` | Total worker threads (capped at `max(NumCPU, 32)`) |
+| `-jobs N` | `convert`, `compress`, `decompress`, `verify` | `0` (auto) | Concurrent file jobs (`0` = memory-safe auto `totalThreads/4`) |
+| `-shuffle` | `convert` | `true` | Shuffle all discovered files randomly before processing |
+| `-seed N` | `convert` | `0` (auto) | Shuffle PRNG seed (`0` generates a fresh random seed) |
+| `-long W` | `convert`, `compress`, `bench` | `23` (8 MiB) | Zstd LDM `windowLog` (`0` disables; valid range `10..31`) |
+| `-check` | `convert`, `compress`, `verify`, `bench` | `true` | Write/require Zstd XXH64 frame checksums |
+| `-verify` | `convert`, `compress` | `true` | Auto-decompress and verify XXH3-128 byte parity before atomic commit |
+| `-delete-source` | `convert`, `compress` | `false` | Delete source file after verified atomic write |
+| `-recursive` | `convert`, `compress`, `decompress`, `verify` | `true` | Recursively scan subdirectories |
+| `-pattern` | `convert`, `compress`, `decompress`, `verify` | `*.json.zst` / `*.json` / `*.slpk.zst` | Filename glob when `-in` is a directory |
+| `-skip-existing` | `convert`, `compress`, `decompress` | `true` | Skip existing non-empty outputs (resume-friendly) |
 | `-xxhash` | `decompress` | `false` | Print XXH3-128 digest of decompressed JSON |
-| `-error-log` | `compress`, `decompress`, `verify` | `<out>/solpack_errors.jsonl` | JSONL error log path (created only on error) |
-| `-failed-list` | `compress`, `decompress`, `verify` | `<logdir>/solpack_failed_files.txt` | Failed input paths list (`""` disables) |
-| `-failed-dir` | `compress`, `verify` | `<logdir>/failed_cases` | Repro artifacts directory for mismatches (`""` disables) |
+| `-error-log` | `convert`, `compress`, `decompress`, `verify` | `<out>/solpack_errors.jsonl` | JSONL error log path (created only on error) |
+| `-failed-list` | `convert`, `compress`, `decompress`, `verify` | `<logdir>/solpack_failed_files.txt` | Failed input paths list (`""` disables) |
+| `-failed-dir` | `convert`, `compress`, `verify` | `<logdir>/failed_cases` | Repro artifacts directory for mismatches (`""` disables) |
+| `-fallback-log` | `convert` | `<logdir>/solpack_fallbacks.jsonl` | Fallback research JSONL log (`""` disables) |
 
 ## Go SDK Usage
 
@@ -216,13 +175,13 @@ import (
 )
 
 func main() {
-	// 1. Stream-encode a JSON file into SLPK v9 without loading the full JSON into RAM
+	// 1. Stream-encode a JSON file into SLPK v11 without loading the full JSON into RAM
 	slpkBin, err := solpack.EncodeFile("Solana_476574000-476574999.json", solpack.Options{Workers: 16})
 	if err != nil {
 		log.Fatal(err)
 	}
 
-	// 2. Compress using canonical RFC 8878 multi-frame Zstd (L15 lazy, --long=27, --check)
+	// 2. Compress using canonical RFC 8878 multi-frame Zstd (L15 lazy, --long=23, --check)
 	archive, err := solpack.CompressSLPK(slpkBin, 16)
 	if err != nil {
 		log.Fatal(err)

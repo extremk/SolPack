@@ -56,7 +56,7 @@ func TestAdversarialGeneralityCorpus(t *testing.T) {
 					t.Fatalf("AuditZstdStream failed: %v", err)
 				}
 				if !sa.AllWindowCompliant {
-					t.Fatalf("zstd stream maxWindow %d > 128 MiB", sa.MaxWindowSize)
+					t.Fatalf("zstd stream maxWindow %d > %d MiB", sa.MaxWindowSize, MaxAllowedWindowBytes>>20)
 				}
 				if !sa.AllHaveChecksum {
 					t.Fatalf("zstd stream missing XXH64 checksum")
@@ -132,10 +132,10 @@ func TestAdversarialGeneralityCorpus(t *testing.T) {
 
 func TestZstdFrameHeaderWindowCompliance(t *testing.T) {
 	// Create a 6 MiB repetitive buffer and verify AuditZstdStream confirms:
-	// 1. Default L15 lazy (--long=27, --check) has HasChecksum=true and window <= 128 MiB.
-	// 2. Streaming CompressStream encodes exact 128 MiB window (1 << 27) and HasChecksum=true.
+	// 1. Default L15 lazy (--long=23, --check) has HasChecksum=true and window <= 8 MiB.
+	// 2. Streaming CompressStream encodes exact 8 MiB window (1 << 23) and HasChecksum=true.
 	// 3. Concatenated frames are walked cleanly with checksums intact.
-	// 4. Forged >128 MiB window descriptor (256 MiB) and skippable frames are flagged non-compliant.
+	// 4. Forged >8 MiB window descriptor (256 MiB) and skippable frames are flagged non-compliant.
 	buf := bytes.Repeat([]byte(`{"blockNumber":443666000,"fee":5000,"status":{"Ok":null}}`), 115000)
 	zst, err := zstdwrap.CompressLazy15(nil, buf)
 	if err != nil {
@@ -145,13 +145,13 @@ func TestZstdFrameHeaderWindowCompliance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AuditZstdStream failed: %v", err)
 	}
-	t.Logf("6 MiB payload L15 lazy --long=27 --check audit: frames=%d maxWin=%d checksum=%v frame0=%+v",
-		sa.FrameCount, sa.MaxWindowSize, sa.AllHaveChecksum, sa.Frames[0])
+	t.Logf("6 MiB payload L15 lazy --long=%d --check audit: frames=%d maxWin=%d checksum=%v frame0=%+v",
+		zstdwrap.DefaultWindowLog, sa.FrameCount, sa.MaxWindowSize, sa.AllHaveChecksum, sa.Frames[0])
 	if sa.FrameCount != 1 || !sa.AllWindowCompliant || !sa.AllHaveChecksum || sa.MaxWindowSize > MaxAllowedWindowBytes {
-		t.Fatalf("expected 1 compliant frame with checksum and window <= 128 MiB, got %+v", sa)
+		t.Fatalf("expected 1 compliant frame with checksum and window <= %d MiB, got %+v", MaxAllowedWindowBytes>>20, sa)
 	}
 
-	// Streaming without pledged size explicitly encodes windowLog=27 (128 MiB) in Window_Descriptor
+	// Streaming without pledged size explicitly encodes windowLog=23 (8 MiB) in Window_Descriptor
 	var streamBuf bytes.Buffer
 	if _, err := zstdwrap.CompressStream(&streamBuf, bytes.NewReader(buf[:256*1024]), zstdwrap.DefaultLazy15Config()); err != nil {
 		t.Fatalf("CompressStream failed: %v", err)
@@ -162,7 +162,7 @@ func TestZstdFrameHeaderWindowCompliance(t *testing.T) {
 		t.Fatalf("AuditZstdStream(stream) failed: %v", err)
 	}
 	if saStream.FrameCount != 1 || saStream.MaxWindowSize != MaxAllowedWindowBytes || !saStream.AllWindowCompliant || !saStream.AllHaveChecksum {
-		t.Fatalf("expected streaming --long=27 frame with exact 128 MiB window and checksum, got %+v", saStream)
+		t.Fatalf("expected streaming --long=%d frame with exact %d MiB window and checksum, got %+v", zstdwrap.DefaultWindowLog, MaxAllowedWindowBytes>>20, saStream)
 	}
 
 	// Concatenated 2-frame stream: frame0 (6 MiB compressed) + frame1 (empty frame)
@@ -184,7 +184,7 @@ func TestZstdFrameHeaderWindowCompliance(t *testing.T) {
 	if saStream.Frames[0].SingleSegment {
 		t.Fatalf("expected streaming frame without pledged size to have SingleSegment=false")
 	}
-	forged[5] = 18 << 3 // 2^(10+18) = 256 MiB > 128 MiB
+	forged[5] = 18 << 3 // 2^(10+18) = 256 MiB > 8 MiB
 	saBad, err := AuditZstdStream(forged)
 	if err != nil {
 		t.Fatalf("unexpected parse err on forged window frame: %v", err)

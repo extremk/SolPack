@@ -22,8 +22,7 @@ const (
 	CanonicalDatasetBytes  = 1450472942
 	CanonicalDatasetSHA256 = "126507cceffbb1449e01fcbec6f46e4ac339f963abb4e9ff7f7bdf53d4ee8ee4"
 	BaselineLazy15STBytes  = 163044065
-	BaselineV4STBytes      = 28344315
-	MaxAllowedWindowBytes  = uint64(1 << zstdwrap.DefaultWindowLog) // 128 MiB = 1 << 27 (--long=27)
+	MaxAllowedWindowBytes  = uint64(1 << zstdwrap.DefaultWindowLog) // 8 MiB = 1 << 23 (--long=23)
 	MaxRFC8878BlockSize    = uint64(128 << 10)
 )
 
@@ -267,7 +266,7 @@ func parseZstdFrameAt(stream []byte, offset int, frameIdx int) (ZstdFrameAudit, 
 
 // AuditZstdStream walks EVERY concatenated RFC 8878 zstd frame in stream, verifying
 // strict frame structure, zero trailing garbage, no skippable/dict frames, and
-// windowSize <= 128 MiB (--long=27) on every frame.
+// windowSize <= 8 MiB (--long=23) on every frame.
 func AuditZstdStream(stream []byte) (ZstdStreamAudit, error) {
 	if len(stream) == 0 {
 		return ZstdStreamAudit{}, errors.New("empty zstd stream")
@@ -397,12 +396,12 @@ type AuditReport struct {
 	InputZstBytes       int64 // >0 when auditing an existing .slpk.zst file
 	InputFrameAudit     *ZstdFrameAudit
 	InputStreamAudit    *ZstdStreamAudit
-	CanonicalV5Bytes    int64
-	CanonicalV5Stream   ZstdStreamAudit
-	CanonicalV5Time     time.Duration
-	CanonicalV5ParDecT  time.Duration
-	CanonicalV5DDDecT   time.Duration
-	CanonicalV5DetExact bool
+	CanonicalMFBytes    int64
+	CanonicalMFStream   ZstdStreamAudit
+	CanonicalMFTime     time.Duration
+	CanonicalMFParDecT  time.Duration
+	CanonicalMFDDDecT   time.Duration
+	CanonicalMFDetExact bool
 	RecompSTBytes       int64
 	RecompSTFrame       ZstdFrameAudit
 	RecompSTStream      ZstdStreamAudit
@@ -492,8 +491,8 @@ func AuditEndToEnd(rawJSON []byte, existingZst []byte, workers int, checkDetermi
 			rep.InputFrameAudit = &fa
 		}
 		if !sa.AllWindowCompliant {
-			return rep, fmt.Errorf("COMPLIANCE FAILURE: input zstd stream maxWindowSize=%d exceeds --long=27 limit %d (128 MiB)",
-				sa.MaxWindowSize, MaxAllowedWindowBytes)
+			return rep, fmt.Errorf("COMPLIANCE FAILURE: input zstd stream maxWindowSize=%d exceeds --long=%d limit %d (%d MiB)",
+				sa.MaxWindowSize, zstdwrap.DefaultWindowLog, MaxAllowedWindowBytes, MaxAllowedWindowBytes>>20)
 		}
 
 		// Decompress via both zstdwrap.Decompress and DataDog/zstd NewReader
@@ -560,61 +559,61 @@ func AuditEndToEnd(rawJSON []byte, existingZst []byte, workers int, checkDetermi
 		return rep, fmt.Errorf("COMPLIANCE FAILURE: nested compressor magic detected in %+v", rep.NestedFindings)
 	}
 
-	// Canonical V5 RFC 8878 multi-frame L15 lazy compression (CompressSLPK)
-	tV5 := time.Now()
-	zstV5, err := solpack.CompressSLPK(slpkBin, workers)
-	rep.CanonicalV5Time = time.Since(tV5)
+	// Canonical RFC 8878 multi-frame L15 lazy compression (CompressSLPK)
+	tMF := time.Now()
+	zstMF, err := solpack.CompressSLPK(slpkBin, workers)
+	rep.CanonicalMFTime = time.Since(tMF)
 	if err != nil {
 		return rep, fmt.Errorf("solpack.CompressSLPK(W=%d): %w", workers, err)
 	}
-	rep.CanonicalV5Bytes = int64(len(zstV5))
-	rep.CanonicalV5Stream, err = AuditZstdStream(zstV5)
+	rep.CanonicalMFBytes = int64(len(zstMF))
+	rep.CanonicalMFStream, err = AuditZstdStream(zstMF)
 	if err != nil {
-		return rep, fmt.Errorf("audit canonical V5 RFC 8878 stream: %w", err)
+		return rep, fmt.Errorf("audit canonical RFC 8878 stream: %w", err)
 	}
-	if !rep.CanonicalV5Stream.AllWindowCompliant {
-		return rep, fmt.Errorf("COMPLIANCE FAILURE: canonical V5 maxWindowSize=%d > 128 MiB", rep.CanonicalV5Stream.MaxWindowSize)
+	if !rep.CanonicalMFStream.AllWindowCompliant {
+		return rep, fmt.Errorf("COMPLIANCE FAILURE: canonical MF maxWindowSize=%d > %d MiB", rep.CanonicalMFStream.MaxWindowSize, MaxAllowedWindowBytes>>20)
 	}
-	if !rep.CanonicalV5Stream.AllHaveChecksum {
-		return rep, fmt.Errorf("COMPLIANCE FAILURE: canonical V5 stream missing XXH64 checksum")
+	if !rep.CanonicalMFStream.AllHaveChecksum {
+		return rep, fmt.Errorf("COMPLIANCE FAILURE: canonical MF stream missing XXH64 checksum")
 	}
-	if !rep.CanonicalV5Stream.AllContentSizeKnown || rep.CanonicalV5Stream.TotalContentSize != uint64(len(slpkBin)) {
-		return rep, fmt.Errorf("canonical V5 FCS sum mismatch: known=%v sum=%d want=%d",
-			rep.CanonicalV5Stream.AllContentSizeKnown, rep.CanonicalV5Stream.TotalContentSize, len(slpkBin))
+	if !rep.CanonicalMFStream.AllContentSizeKnown || rep.CanonicalMFStream.TotalContentSize != uint64(len(slpkBin)) {
+		return rep, fmt.Errorf("canonical MF FCS sum mismatch: known=%v sum=%d want=%d",
+			rep.CanonicalMFStream.AllContentSizeKnown, rep.CanonicalMFStream.TotalContentSize, len(slpkBin))
 	}
 	if checkDeterminism {
-		zstV5W1, err := solpack.CompressSLPK(slpkBin, 1)
+		zstMFW1, err := solpack.CompressSLPK(slpkBin, 1)
 		if err != nil {
 			return rep, fmt.Errorf("solpack.CompressSLPK(W=1) determinism check: %w", err)
 		}
-		rep.CanonicalV5DetExact = bytes.Equal(zstV5, zstV5W1)
-		if !rep.CanonicalV5DetExact {
+		rep.CanonicalMFDetExact = bytes.Equal(zstMF, zstMFW1)
+		if !rep.CanonicalMFDetExact {
 			return rep, fmt.Errorf("DETERMINISM FAILURE: CompressSLPK W=%d (%d B) != W=1 (%d B) at offset %d",
-				workers, len(zstV5), len(zstV5W1), FirstDiff(zstV5, zstV5W1))
+				workers, len(zstMF), len(zstMFW1), FirstDiff(zstMF, zstMFW1))
 		}
 		var streamBuf bytes.Buffer
 		streamCfg := solpack.DefaultStreamZstdConfig(workers, zstdwrap.DefaultWindowLog, true)
 		if _, err := solpack.CompressSLPKToWriter(&streamBuf, slpkBin, streamCfg); err != nil {
 			return rep, fmt.Errorf("solpack.CompressSLPKToWriter(W=%d) parity check: %w", workers, err)
 		}
-		if !bytes.Equal(zstV5, streamBuf.Bytes()) {
+		if !bytes.Equal(zstMF, streamBuf.Bytes()) {
 			return rep, fmt.Errorf("DETERMINISM FAILURE: CompressSLPKToWriter (%d B) != CompressSLPK (%d B) at offset %d",
-				streamBuf.Len(), len(zstV5), FirstDiff(zstV5, streamBuf.Bytes()))
+				streamBuf.Len(), len(zstMF), FirstDiff(zstMF, streamBuf.Bytes()))
 		}
 	}
-	tV5Par := time.Now()
-	v5ParBin, err := zstdwrap.DecompressConcatParallel(nil, zstV5, workers)
-	rep.CanonicalV5ParDecT = time.Since(tV5Par)
-	if err != nil || !bytes.Equal(v5ParBin, slpkBin) {
-		return rep, fmt.Errorf("DecompressConcatParallel(V5) failed: err=%v diff=%d", err, FirstDiff(slpkBin, v5ParBin))
+	tMFPar := time.Now()
+	mfParBin, err := zstdwrap.DecompressConcatParallel(nil, zstMF, workers)
+	rep.CanonicalMFParDecT = time.Since(tMFPar)
+	if err != nil || !bytes.Equal(mfParBin, slpkBin) {
+		return rep, fmt.Errorf("DecompressConcatParallel(MF) failed: err=%v diff=%d", err, FirstDiff(slpkBin, mfParBin))
 	}
-	tV5DD := time.Now()
-	v5DDBin, err := DecompressViaDataDogStream(zstV5)
-	rep.CanonicalV5DDDecT = time.Since(tV5DD)
-	if err != nil || !bytes.Equal(v5DDBin, slpkBin) {
-		return rep, fmt.Errorf("DataDog NewReader(V5) failed: err=%v diff=%d", err, FirstDiff(slpkBin, v5DDBin))
+	tMFDD := time.Now()
+	mfDDBin, err := DecompressViaDataDogStream(zstMF)
+	rep.CanonicalMFDDDecT = time.Since(tMFDD)
+	if err != nil || !bytes.Equal(mfDDBin, slpkBin) {
+		return rep, fmt.Errorf("DataDog NewReader(MF) failed: err=%v diff=%d", err, FirstDiff(slpkBin, mfDDBin))
 	}
-	v5ParBin, v5DDBin = nil, nil
+	mfParBin, mfDDBin = nil, nil
 
 	// Independent strict L15 lazy ST compression (single frame)
 	tST := time.Now()
@@ -632,13 +631,13 @@ func AuditEndToEnd(rawJSON []byte, existingZst []byte, workers int, checkDetermi
 		rep.RecompSTFrame = rep.RecompSTStream.Frames[0]
 	}
 	if !rep.RecompSTStream.AllWindowCompliant {
-		return rep, fmt.Errorf("recompressed ST maxWindowSize=%d > 128 MiB", rep.RecompSTStream.MaxWindowSize)
+		return rep, fmt.Errorf("recompressed ST maxWindowSize=%d > %d MiB", rep.RecompSTStream.MaxWindowSize, MaxAllowedWindowBytes>>20)
 	}
 	if !rep.RecompSTStream.AllHaveChecksum {
 		return rep, fmt.Errorf("recompressed ST stream missing XXH64 checksum")
 	}
 
-	// Independent L15 lazy MT (W=workers, OV=9, --long=27, --check) compression
+	// Independent L15 lazy MT (W=workers, OV=9, --long=23, --check) compression
 	cfgMT := zstdwrap.Config{
 		Level:      zstdwrap.TargetLevel,
 		Strategy:   zstdwrap.StrategyLazy,
@@ -663,14 +662,14 @@ func AuditEndToEnd(rawJSON []byte, existingZst []byte, workers int, checkDetermi
 		rep.RecompMT32OV9Frame = rep.RecompMT32OV9Stream.Frames[0]
 	}
 	if !rep.RecompMT32OV9Stream.AllWindowCompliant {
-		return rep, fmt.Errorf("recompressed MT maxWindowSize=%d > 128 MiB", rep.RecompMT32OV9Stream.MaxWindowSize)
+		return rep, fmt.Errorf("recompressed MT maxWindowSize=%d > %d MiB", rep.RecompMT32OV9Stream.MaxWindowSize, MaxAllowedWindowBytes>>20)
 	}
 	if !rep.RecompMT32OV9Stream.AllHaveChecksum {
 		return rep, fmt.Errorf("recompressed MT stream missing XXH64 checksum")
 	}
 
 	if len(existingZst) > 0 {
-		rep.InputMatchesRecomp = (rep.InputZstBytes == rep.CanonicalV5Bytes) ||
+		rep.InputMatchesRecomp = (rep.InputZstBytes == rep.CanonicalMFBytes) ||
 			(rep.InputZstBytes == rep.RecompSTBytes) ||
 			(rep.InputZstBytes == rep.RecompMT32OV9Bytes)
 	} else {
@@ -704,7 +703,7 @@ func AuditEndToEnd(rawJSON []byte, existingZst []byte, workers int, checkDetermi
 	}
 
 	// Release intermediate zstd test buffers before timing/measuring Decode
-	zstV5, zstST, zstMT = nil, nil, nil
+	zstMF, zstST, zstMT = nil, nil, nil
 	runtime.GC()
 
 	// Decode SLPK binary -> JSON and verify byte-exact SHA-256 identity

@@ -9,7 +9,7 @@ import (
 )
 
 // =============================================================================
-// SLPK v9 Section 10: SecRawInstrAccounts + Shared Zero-GC-Pointer RawAccCSR
+// SLPK v11 Section 10: SecRawInstrAccounts + Shared Zero-GC-Pointer RawAccCSR
 // =============================================================================
 
 type RawAccCSR struct {

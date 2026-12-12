@@ -43,7 +43,7 @@ type PubkeyRefEncoder struct {
 	curGIDSt uint32
 }
 
-// NewPubkeyRefEncoder initializes a fast stamped PubkeyRefEncoder for V7 hot paths.
+// NewPubkeyRefEncoder initializes a fast stamped PubkeyRefEncoder for hot paths.
 func NewPubkeyRefEncoder(globalID map[[32]byte]uint32, numGlobalPKs int) *PubkeyRefEncoder {
 	return &PubkeyRefEncoder{
 		GlobalID: globalID,
